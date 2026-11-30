@@ -45,7 +45,8 @@ const NO = /^(no|n|not ok|fail|failed|rejected|reschedule|pending)$/i;
 // App-relative file links (/api/drive/…, the Inventory Step 2 photos) count too.
 const isUrl = (v) => /^(https?:\/\/|\/api\/drive\/)/i.test(String(v || ''));
 
-function Value({ v }) {
+// `invert`: a question where No is the good answer ("Any issues?", "Material issue").
+function Value({ v, invert = false }) {
   const s = String(v ?? '').trim();
   if (!s) return <span className="text-slate-300">—</span>;
   if (isUrl(s)) {
@@ -55,6 +56,9 @@ function Value({ v }) {
         <Icon name="file" className="w-3 h-3" />Open{links.length > 1 ? ` ${i + 1}` : ''}
       </a>))}</span>;
   }
+  const good = 'px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-medium whitespace-nowrap';
+  const bad = 'px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 font-medium whitespace-nowrap';
+  if (invert && (YES.test(s) || NO.test(s))) return <span className={NO.test(s) ? good : bad}>{s}</span>;
   if (YES.test(s)) return <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-medium whitespace-nowrap">{s}</span>;
   if (NO.test(s)) return <span className="px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 font-medium whitespace-nowrap">{s}</span>;
   // "16/11/2026 10:42:58" → "16/11/26 10:42", on one line.
@@ -246,7 +250,7 @@ function SheetGrid({ data, rows }) {
                         style={{ overflowWrap: 'break-word', wordBreak: 'normal' }}>
                         {st && c.idx === st.actual && !row[c.idx] && state === 'overdue'
                           ? <span className="text-rose-600">Overdue</span>
-                          : <Value v={row[c.idx]} />}
+                          : <Value v={row[c.idx]} invert={/issue/i.test(data.headers[c.idx])} />}
                       </td>
                     );
                   })}
