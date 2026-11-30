@@ -42,7 +42,8 @@ const kindOf = (row, idx) => (/^[HB]D\d/.test(String(row[idx] ?? '').trim().toUp
 
 const YES = /^(yes|y|ok|done|completed|approved|pass|received)$/i;
 const NO = /^(no|n|not ok|fail|failed|rejected|reschedule|pending)$/i;
-const isUrl = (v) => /^https?:\/\//i.test(String(v || ''));
+// App-relative file links (/api/drive/…, the Inventory Step 2 photos) count too.
+const isUrl = (v) => /^(https?:\/\/|\/api\/drive\/)/i.test(String(v || ''));
 
 function Value({ v }) {
   const s = String(v ?? '').trim();
@@ -54,9 +55,26 @@ function Value({ v }) {
         <Icon name="file" className="w-3 h-3" />Open{links.length > 1 ? ` ${i + 1}` : ''}
       </a>))}</span>;
   }
-  if (YES.test(s)) return <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-medium">{s}</span>;
-  if (NO.test(s)) return <span className="px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 font-medium">{s}</span>;
+  if (YES.test(s)) return <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-medium whitespace-nowrap">{s}</span>;
+  if (NO.test(s)) return <span className="px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 font-medium whitespace-nowrap">{s}</span>;
+  // "16/11/2026 10:42:58" → "16/11/26 10:42", on one line.
+  const dt = s.match(/^(\d{1,2})[/-](\d{1,2})[/-]\d{2}(\d{2})(?:[ T](\d{1,2}):(\d{2})(?::\d{2})?)?$/);
+  if (dt) {
+    const [, d, mo, yy, h, mi] = dt;
+    return <span className="whitespace-nowrap tabular-nums" title={s}>{`${d.padStart(2, '0')}/${mo.padStart(2, '0')}/${yy}`}{h ? <span className="text-slate-500">{` ${h.padStart(2, '0')}:${mi}`}</span> : null}</span>;
+  }
   return <>{s}</>;
+}
+
+// Column width by what it holds, so words wrap between words — narrow
+// columns used to break "ENTRANCE" into one letter per line.
+function colWidth(header) {
+  const h = String(header || '').toLowerCase();
+  if (/area|client|name|issue|remark|reason|address|material|technology|product/.test(h)) return 'min-w-[150px] max-w-[240px]';
+  if (/planned|actual|timestamp|date/.test(h)) return 'min-w-[118px]';
+  if (/doer/.test(h)) return 'min-w-[110px] max-w-[180px]';
+  if (/photo|upload|pdf|image|link/.test(h)) return 'min-w-[72px]';
+  return 'min-w-[80px] max-w-[220px]';
 }
 
 const STATE_CLS = {
@@ -200,12 +218,15 @@ function SheetGrid({ data, rows }) {
             <tr>
               <th colSpan={data.ownCount} className="bg-slate-100 border border-slate-200 px-2 py-1 text-left text-slate-600">Entry</th>
               {visible.map((st) => (
-                <th key={st.start} colSpan={st.span} className="bg-primary-50 border border-slate-200 px-2 py-1 text-left text-primary-800 whitespace-nowrap">{st.name}</th>
+                <th key={st.start} colSpan={st.span} title={st.name}
+                  className="bg-primary-50 border border-slate-200 border-l-2 border-l-primary-300 px-2 py-1.5 text-left text-primary-800 font-semibold whitespace-nowrap">
+                  <span className="block truncate max-w-[520px]">{st.name}</span>
+                </th>
               ))}
             </tr>
             <tr>
               {cols.map((c) => (
-                <th key={c.idx} className={`bg-slate-50 border border-slate-200 px-2 py-1 text-left font-medium text-slate-600 whitespace-nowrap ${c.first ? 'border-l-2 border-l-primary-300' : ''}`}>
+                <th key={c.idx} className={`bg-slate-50 border border-slate-200 px-2 py-1.5 text-left font-medium text-slate-600 whitespace-nowrap ${c.first ? 'border-l-2 border-l-primary-300' : ''}`}>
                   {data.headers[c.idx]}
                 </th>
               ))}
@@ -221,8 +242,8 @@ function SheetGrid({ data, rows }) {
                     const state = st ? states.get(st.start) : null;
                     const tint = st && (c.idx === st.plan || c.idx === st.actual) ? STATE_CLS[state] : '';
                     return (
-                      <td key={c.idx} className={`border border-slate-100 px-2 py-1 align-top max-w-[260px] ${tint} ${c.first ? 'border-l-2 border-l-primary-200' : ''}`}
-                        style={{ overflowWrap: 'anywhere' }}>
+                      <td key={c.idx} className={`border border-slate-100 px-2 py-1.5 align-top leading-snug ${colWidth(data.headers[c.idx])} ${tint} ${c.first ? 'border-l-2 border-l-primary-200' : ''}`}
+                        style={{ overflowWrap: 'break-word', wordBreak: 'normal' }}>
                         {st && c.idx === st.actual && !row[c.idx] && state === 'overdue'
                           ? <span className="text-rose-600">Overdue</span>
                           : <Value v={row[c.idx]} />}
