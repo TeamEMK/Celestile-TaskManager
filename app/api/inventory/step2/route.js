@@ -8,6 +8,7 @@ import { findByOrder, resolveRow, writeRows, appendSlabs } from '@/lib/imsSheet'
 import { lookupOrderStoneType, completeLinkedStepRows } from '@/lib/fmsSheet';
 import { STEP2_URL_RE } from '@/lib/fmsOpenUrl';
 import { raiseQcAlert } from '@/lib/qcAlerts';
+import { checkJointingExcess } from '@/lib/jointingCheck';
 
 // Slabs come from the IMS spreadsheet (lib/imsSheet.js). The Step-2 header
 // record has no home in that sheet's layout, so it stays in the app's own
@@ -183,6 +184,13 @@ export async function POST(req) {
         });
       } catch (err) { console.error('[step2 qc alert]', err.message); }
     }
+
+    // Cut sizes are in now — the area's material against its required SFT
+    // (lib/jointingCheck.js), more than 10% over → WhatsApp.
+    await checkJointingExcess(
+      updates.map((u) => ({ orderNo, area: u.obj.area })),
+      { source: 'Inventory Step 2', raisedBy: raiser?.name || '', raisedById: raiser?.id || null },
+    );
 
     // The FMS step that sends the doer here ("Sort Raw Material and Quality
     // checking") is done by this submit — mark it, for the areas whose slabs

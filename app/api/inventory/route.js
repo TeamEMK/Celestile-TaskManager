@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
+import { checkJointingExcess } from '@/lib/jointingCheck';
 import { sendWhatsApp, slabBlockedMessage, slabReleasedMessage, isWhatsappConfigured } from '@/lib/whatsapp';
-import { requireAccess } from '@/lib/api';
+import { requireAccess, currentUser } from '@/lib/api';
 import { isValidOrderNumber, normalizeOrderNumber, ORDER_HINT } from '@/lib/orderNumber';
 import { maybeUploadToDriveWithLink } from '@/lib/googleDrive';
 import { listSlabs, resolveRow, appendSlabs, writeRows, deleteRow, nextLotKey, publicSlab } from '@/lib/imsSheet';
@@ -135,6 +136,15 @@ export async function PATCH(req) {
     // Independent WhatsApp sends (notifyStatus already catches its own
     // errors) — a multi-slab bulk edit was sending these one at a time too.
     await Promise.all(notify.map(([prev, next]) => notifyStatus(prev, next)));
+    // Newly blocked for an order: more than 10% over the area's required SFT
+    // goes to WhatsApp (lib/jointingCheck.js). Not awaited by the doer's
+    // save beyond this point's own errors — it catches them itself.
+    const blockedNow = notify.filter(([prev, next]) => next.status === 'Blocked' && prev.status !== 'Blocked' && next.orderNo)
+      .map(([, next]) => ({ orderNo: next.orderNo, area: next.area }));
+    if (blockedNow.length) {
+      const who = await currentUser().catch(() => null);
+      await checkJointingExcess(blockedNow, { source: 'Slab blocking', raisedBy: who?.name || '', raisedById: who?.id || null });
+    }
 
     return NextResponse.json({ ok: true, count: updates.length });
   } catch (err) {
