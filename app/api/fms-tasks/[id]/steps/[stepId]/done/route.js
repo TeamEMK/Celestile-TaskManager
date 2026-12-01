@@ -45,18 +45,23 @@ export async function POST(req, { params }) {
     });
     // The step's "on done" group, if any (lib/delayAlerts.js) — not awaited:
     // the completion is saved, the doer shouldn't wait on WhatsApp.
+    // Typed answers only — an upload is a data: URI here, and a lone "Done"
+    // status says nothing the message doesn't already.
+    const answers = (extraInputs || []).map((ei) => {
+      const r = (step.extraRows || []).find((x) => String(x.col_letter).toUpperCase() === String(ei.colLetter || '').toUpperCase());
+      const value = String(ei.value ?? '').trim();
+      if (!r || !value || r.field_type === 'upload' || /^data:/i.test(value) || /^done$/i.test(value)) return null;
+      return { label: r.row_label || r.col_letter, value };
+    }).filter(Boolean);
+    // A follow-up ("Confirmed with client & site engineer? Not yet") goes to
+    // the same people as a done would, saying it moved (01-12-2026: the site
+    // engineer must hear when a visit is off, not only when it's on).
+    if (result.followUp && !result.held) {
+      notifyStepDone({ sheet, step, rowNumber, doerName: user?.name || '', answers, rescheduledTo: result.followUp })
+        .catch((e) => console.error('[fms follow-up notify]', e.message));
+    }
     if (!result.held && !result.sentBack && !result.followUp) {
-      notifyStepDone({
-        sheet, step, rowNumber, doerName: user?.name || '',
-        // Typed answers only — an upload is a data: URI here, and a lone
-        // "Done" status says nothing the message doesn't already.
-        answers: (extraInputs || []).map((ei) => {
-          const r = (step.extraRows || []).find((x) => String(x.col_letter).toUpperCase() === String(ei.colLetter || '').toUpperCase());
-          const value = String(ei.value ?? '').trim();
-          if (!r || !value || r.field_type === 'upload' || /^data:/i.test(value) || /^done$/i.test(value)) return null;
-          return { label: r.row_label || r.col_letter, value };
-        }).filter(Boolean),
-      })
+      notifyStepDone({ sheet, step, rowNumber, doerName: user?.name || '', answers })
         .catch((e) => console.error('[fms done notify]', e.message));
       // An Enquiry lead given to a sales person → their WhatsApp.
       notifyEnquiryAssigned({ sheet, step, rowNumber })
