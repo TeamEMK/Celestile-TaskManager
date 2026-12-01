@@ -46,7 +46,17 @@ export async function POST(req, { params }) {
     // The step's "on done" group, if any (lib/delayAlerts.js) — not awaited:
     // the completion is saved, the doer shouldn't wait on WhatsApp.
     if (!result.held && !result.sentBack && !result.followUp) {
-      notifyStepDone({ sheet, step, rowNumber, doerName: user?.name || '' })
+      notifyStepDone({
+        sheet, step, rowNumber, doerName: user?.name || '',
+        // Typed answers only — an upload is a data: URI here, and a lone
+        // "Done" status says nothing the message doesn't already.
+        answers: (extraInputs || []).map((ei) => {
+          const r = (step.extraRows || []).find((x) => String(x.col_letter).toUpperCase() === String(ei.colLetter || '').toUpperCase());
+          const value = String(ei.value ?? '').trim();
+          if (!r || !value || r.field_type === 'upload' || /^data:/i.test(value) || /^done$/i.test(value)) return null;
+          return { label: r.row_label || r.col_letter, value };
+        }).filter(Boolean),
+      })
         .catch((e) => console.error('[fms done notify]', e.message));
       // An Enquiry lead given to a sales person → their WhatsApp.
       notifyEnquiryAssigned({ sheet, step, rowNumber })
