@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { checkJointingExcess } from '@/lib/jointingCheck';
+import { sendBlockingPdf } from '@/lib/blockingPdf';
 import { sendWhatsApp, slabBlockedMessage, slabReleasedMessage, isWhatsappConfigured } from '@/lib/whatsapp';
 import { requireAccess, currentUser } from '@/lib/api';
 import { isValidOrderNumber, normalizeOrderNumber, ORDER_HINT } from '@/lib/orderNumber';
@@ -113,6 +114,13 @@ export async function PATCH(req) {
     // Independent row lookups (each a read against the IMS cache) — a bulk
     // status change on dozens of slabs was resolving them one at a time.
     const resolved = await Promise.all(ids.map((id) => resolveRow(id)));
+    // Slabs are blocked per area of an order (04-12-2026: "block karte time
+    // area bhi dalega") — the form asks for it; this holds any other caller
+    // to the same rule.
+    if (e.status === 'Blocked' && !String(e.area ?? '').trim()
+      && resolved.some((r) => r && r.status !== 'Blocked' && !String(r.area || '').trim())) {
+      return NextResponse.json({ error: 'Area is required to block a slab.' }, { status: 400 });
+    }
 
     const updates = [];
     const notify = [];
@@ -143,6 +151,19 @@ export async function PATCH(req) {
       .map(([, next]) => ({ orderNo: next.orderNo, area: next.area }));
     if (blockedNow.length) {
       const who = await currentUser().catch(() => null);
+      // The blocking as a PDF to SKM + Design, one per order + area
+      // (lib/blockingPdf.js).
+      const groups = new Map();
+      for (const [prev, next] of notify) {
+        if (next.status !== 'Blocked' || prev.status === 'Blocked' || !next.orderNo) continue;
+        const k = `${String(next.orderNo).toUpperCase()}|${String(next.area || '').trim().toUpperCase()}`;
+        if (!groups.has(k)) groups.set(k, { orderNo: next.orderNo, client: next.client, area: next.area, slabs: [] });
+        groups.get(k).slabs.push(next);
+      }
+      for (const g of groups.values()) {
+        try { await sendBlockingPdf({ ...g, blockedBy: who?.name || '' }); }
+        catch (err) { console.error('[blocking pdf]', err.message); }
+      }
       await checkJointingExcess(blockedNow, { source: 'Slab blocking', raisedBy: who?.name || '', raisedById: who?.id || null });
     }
 
