@@ -1215,6 +1215,49 @@ function IntakeFormModal({ fmsId, fields, formName, onClose, onSaved }) {
 
   const blockingDupe = uniqueIds.map((id) => dupes[id]).find((d) => d?.message);
 
+  // Another area of an order already entered (04-12-2026, CRM Hyd FMS: one
+  // entry per area): typing its order number — or the client's phone —
+  // fills the boxes still empty from that entry, all but the area, its
+  // value, the timestamp and files. The server answers only for CRM flows.
+  const [prefillInfo, setPrefillInfo] = useState('');
+  const prefillFrom = useMemo(() => {
+    const free = (f) => !f.auto_fill && f.field_type !== 'upload';
+    return [
+      fields.find((f) => free(f) && isOrderField(f)),
+      fields.find((f) => free(f) && /phone/i.test(f.field_label || '') && !/arc|architect/i.test(f.field_label || '')),
+    ].filter(Boolean);
+  }, [fields]);
+  const prefillKey = prefillFrom.map((f) => String(values[f.id] ?? '').trim()).join('|');
+  useEffect(() => {
+    const src = prefillFrom.find((f) => {
+      const v = String(values[f.id] ?? '').trim();
+      return isOrderField(f) ? isValidOrderNumber(v) : v.replace(/\D/g, '').length >= 10;
+    });
+    if (!src) return;
+    let dead = false;
+    const t = setTimeout(async () => {
+      const q = new URLSearchParams({ col: src.col_letter, value: String(values[src.id]).trim() });
+      const d = await fetch(`/api/fms-tasks/${fmsId}/intake/prefill?${q}`).then((r) => r.json()).catch(() => ({}));
+      if (dead || !d?.row || !d.values) return;
+      const skip = (f) => f.auto_fill || f.field_type === 'upload' || prefillFrom.includes(f)
+        || /area\s*name|order\s*value|time\s*stamp/i.test(f.field_label || '');
+      setValues((s) => {
+        const next = { ...s };
+        for (const f of fields) {
+          const v = d.values[String(f.col_letter || '').toUpperCase()];
+          if (skip(f) || !v || String(next[f.id] ?? '').trim()) continue;
+          // The sheet says 04/12/2026; a date box wants 2026-12-04.
+          const dm = f.field_type === 'date' && String(v).match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
+          next[f.id] = dm ? `${dm[3]}-${dm[2].padStart(2, '0')}-${dm[1].padStart(2, '0')}` : v;
+        }
+        return next;
+      });
+      setPrefillInfo(`Filled from the earlier entry (sheet row ${d.row}) — check them, and enter this area's name and value.`);
+    }, 600);
+    return () => { dead = true; clearTimeout(t); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prefillKey, fmsId]);
+
   // If this form also captures the stone, the thickness list narrows to the
   // sizes that stone is sold in. No material field is fine — the list is then
   // simply every size in the master.
@@ -1388,6 +1431,7 @@ function IntakeFormModal({ fmsId, fields, formName, onClose, onSaved }) {
         <div className="p-6 space-y-4 overflow-y-auto flex-1">
           {err && <div className="rounded-lg bg-red-50 border border-red-100 text-red-600 text-[12.5px] px-3 py-2">{err}</div>}
           {savedInfo && <div className="rounded-lg bg-emerald-50 border border-emerald-100 text-emerald-700 text-[12.5px] px-3 py-2"><Icon name="check" className="w-3.5 h-3.5" /> {savedInfo}</div>}
+          {prefillInfo && !savedInfo && <div className="rounded-lg bg-sky-50 border border-sky-100 text-sky-800 text-[12.5px] px-3 py-2">{prefillInfo}</div>}
           {autoFields.length > 0 && (
             <div className="text-[11.5px] text-slate-500 bg-slate-50 border border-slate-100 rounded-lg px-3 py-2">
               <Icon name="clock" className="w-3.5 h-3.5" /> Auto-filled on submit: {autoFields.map((f) => f.field_label || f.col_letter).join(', ')}

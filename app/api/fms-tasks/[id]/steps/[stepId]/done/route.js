@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { sheetAccessMessage } from '@/lib/googleCreds';
 import { requireUser, currentUser } from '@/lib/api';
 import { isAdminRoles } from '@/lib/pages';
-import { getFmsSheet, getFullSteps, writeStepDone, isSheetTimeout, canDoRow } from '@/lib/fmsSheet';
+import { getFmsSheet, getFullSteps, writeStepDone, isSheetTimeout, canDoRow, completeOrderSiblings } from '@/lib/fmsSheet';
 import { notifyStepDone } from '@/lib/delayAlerts';
 import { notifyEnquiryAssigned } from '@/lib/enquiryAlerts';
 
@@ -67,7 +67,14 @@ export async function POST(req, { params }) {
       notifyEnquiryAssigned({ sheet, step, rowNumber })
         .catch((e) => console.error('[enquiry assigned notify]', e.message));
     }
-    return NextResponse.json({ success: true, ...result });
+    // The order's other area entries waiting on this step (CRM flows,
+    // lib/fmsSheet.js completeOrderSiblings) — done with the same answers.
+    let alsoDone = 0;
+    if (result.actualValue && !result.held && !result.followUp && !result.sentBack) {
+      try { alsoDone = await completeOrderSiblings({ sheet, step, rowNumber, doerName: user?.name || '', doerId: user?.id || null }); }
+      catch (e) { console.error('[order siblings]', e.message); }
+    }
+    return NextResponse.json({ success: true, ...result, alsoDone });
   } catch (err) {
     const code = err?.code || err?.response?.status;
     if (code === 403) return NextResponse.json({ error: sheetForError ? sheetAccessMessage(sheetForError.sheet_id, sheetForError.sheet_name) : 'Access denied. Sheet write permission needed.' }, { status: 400 });
