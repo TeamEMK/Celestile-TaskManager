@@ -1,8 +1,34 @@
 import { NextResponse } from 'next/server';
 import { sheetAccessMessage } from '@/lib/googleCreds';
 import { requireAccess, currentUser } from '@/lib/api';
-import { getFmsSheet, getIntakeFields, expandIntakeDeptOptions, submitIntakeRow, effectiveIntakeSheet, isSheetTimeout } from '@/lib/fmsSheet';
+import { getFmsSheet, getIntakeFields, expandIntakeDeptOptions, submitIntakeRow, effectiveIntakeSheet, isSheetTimeout, getFullSteps, writeStepDone, extractSpreadsheetId } from '@/lib/fmsSheet';
 import { sendIntakePdf } from '@/lib/intakePdf';
+import { notifyEnquiryAssigned } from '@/lib/enquiryAlerts';
+
+// The FMS's first step is done by the form itself when every required
+// field it asks for was filled on the form (same column, non-empty) and the
+// form wrote into the FMS's own tab. Returns the step name, or null.
+async function completeFirstStepFromIntake({ sheet, fields, values, result, user }) {
+  const row = result?.targetRow;
+  const target = effectiveIntakeSheet(sheet);
+  if (!row || extractSpreadsheetId(target.sheet_id) !== extractSpreadsheetId(sheet.sheet_id)
+    || String(target.sheet_name).trim() !== String(sheet.sheet_name).trim()) return null;
+  const first = (await getFullSteps(sheet.id)).sort((a, b) => Number(a.step_order) - Number(b.step_order))[0];
+  const need = (first?.extraRows || []).filter((r) => String(r.required) !== '0');
+  if (!first || !need.length) return null;
+  const typed = (col) => {
+    const f = fields.find((x) => String(x.col_letter).toUpperCase() === String(col).toUpperCase());
+    return f ? String(values[f.id] ?? '').trim() : '';
+  };
+  if (!need.every((r) => typed(r.col_letter))) return null;
+  await writeStepDone({
+    sheet, step: first, rowNumber: row,
+    extraInputs: need.map((r) => ({ colLetter: r.col_letter, value: typed(r.col_letter) })),
+    doerName: user?.name || '', doerId: user?.id || null,
+  });
+  await notifyEnquiryAssigned({ sheet, step: first, rowNumber: row }).catch((e) => console.error('[intake → assigned notify]', e.message));
+  return first.step_name;
+}
 
 // GET the configured intake-form fields, for rendering the "+ New Entry" form.
 export async function GET(req, { params }) {
@@ -38,7 +64,13 @@ export async function POST(req, { params }) {
     let pdf = null;
     try { pdf = await sendIntakePdf({ sheet, fields, values: values || {}, submittedBy: user?.name || '', uploads: result?.uploads || [] }); }
     catch (e) { console.error('[intake pdf]', e.message); }
-    return NextResponse.json({ success: true, ...result, pdf });
+    // The form already answered the first step (Enquiry: a Walk-in names its
+    // Sales Executive on the form, 04-12-2026) → that step is done now, as if
+    // its doer had marked it, and the person it names hears about it.
+    let firstStepDone = null;
+    try { firstStepDone = await completeFirstStepFromIntake({ sheet, fields, values: values || {}, result, user }); }
+    catch (e) { console.error('[intake → first step]', e.message); }
+    return NextResponse.json({ success: true, ...result, pdf, firstStepDone });
   } catch (err) {
     const code = err?.code || err?.response?.status;
     if (code === 403) return NextResponse.json({ error: sheetForError ? sheetAccessMessage(effectiveIntakeSheet(sheetForError).sheet_id, effectiveIntakeSheet(sheetForError).sheet_name) : 'Access denied. Sheet write permission needed.' }, { status: 400 });

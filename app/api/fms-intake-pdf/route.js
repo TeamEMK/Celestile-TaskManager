@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { timingSafeEqual } from '@/lib/api';
 import { intakePdfSig, readIntakePdfRecord, generateIntakePdf } from '@/lib/intakePdf';
+import { generateBlockingPdf } from '@/lib/blockingPdf';
 
 export const dynamic = 'force-dynamic';
 
@@ -17,7 +18,8 @@ export async function GET(req) {
     const rec = await readIntakePdfRecord(id);
     if (!rec) return NextResponse.json({ error: 'Not found' }, { status: 404 });
 
-    const pdf = await generateIntakePdf(rec);
+    // A slab-blocking record carries slab photos (lib/blockingPdf.js).
+    const pdf = rec.kind === 'blocking' ? await generateBlockingPdf(rec) : await generateIntakePdf(rec);
     const name = `${String(rec.orderNo || 'Order').replace(/[^\w-]+/g, '_')}-form.pdf`;
     return new NextResponse(pdf, {
       status: 200,
