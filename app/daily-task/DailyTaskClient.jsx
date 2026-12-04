@@ -553,6 +553,14 @@ export default function DailyTaskClient() {
               </div>
             </div>
 
+            {/* Walk-ins entered on the Enquiry Management form (Source Type =
+                Walk-in) reach the 7 PM report by themselves (04-12-2026) —
+                typing them here too would list them twice. */}
+            {isWalkin && (
+              <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[12.5px] text-amber-800">
+                Walk-ins entered in <b>Enquiry Management</b> (Source Type: Walk-in) are added to today&apos;s report automatically — fill here only a walk-in that was not entered there.
+              </div>
+            )}
             {/* Walk-in: the same day's report PDF (Walk-in + Payments) the EA gets at 7 PM */}
             {isWalkin && salesMonth?.pdfUrl && (
               <div className="mb-4">
