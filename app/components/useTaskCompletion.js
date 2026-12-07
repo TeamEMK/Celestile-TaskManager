@@ -34,6 +34,7 @@ export function useTaskCompletion() {
           orderNo: task.orderNo || '',
           refValues: task.refValues || {},
           area: task.area || '',
+          skipLink: !!task.skipLink,
           data: Object.fromEntries((task.details || []).map((x) => [x.header, x.value])),
         },
       });
@@ -66,6 +67,7 @@ export function useTaskCompletion() {
           orderNo: task.orderNo || '',
           refValues: task.refValues || {},
           area: task.area || '',
+          skipLink: !!task.skipLink,
           data: Object.fromEntries((task.details || []).map((x) => [x.header, x.value])),
         },
       });

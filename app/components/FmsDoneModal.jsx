@@ -93,7 +93,8 @@ export default function FmsDoneModal({ row, step, fmsId, onClose, onSaved }) {
   // synchronously, before this modal even mounts, so it survives popup
   // blockers; this is just the manual reopen if that got blocked anyway or
   // the tab was closed.
-  const openUrl = stepOpenUrl(step?.open_url, row);
+  // A Tile order's row skips the Inventory Step 2 page (lib/fmsSheet.js).
+  const openUrl = row?.skipLink ? '' : stepOpenUrl(step?.open_url, row);
 
   const actualDisplay = useMemo(() => {
     const now = new Date();
