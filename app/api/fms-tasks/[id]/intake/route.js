@@ -4,6 +4,7 @@ import { requireAccess, currentUser } from '@/lib/api';
 import { getFmsSheet, getIntakeFields, expandIntakeDeptOptions, submitIntakeRow, effectiveIntakeSheet, isSheetTimeout, getFullSteps, writeStepDone, extractSpreadsheetId } from '@/lib/fmsSheet';
 import { sendIntakePdf } from '@/lib/intakePdf';
 import { notifyEnquiryAssigned } from '@/lib/enquiryAlerts';
+import { matchesCondition } from '@/lib/fieldVisibility';
 
 // The FMS's first step is done by the form itself when every required
 // field it asks for was filled on the form (same column, non-empty) and the
@@ -16,9 +17,19 @@ async function completeFirstStepFromIntake({ sheet, fields, values, result, user
   const first = (await getFullSteps(sheet.id)).sort((a, b) => Number(a.step_order) - Number(b.step_order))[0];
   const need = (first?.extraRows || []).filter((r) => String(r.required) !== '0');
   if (!first || !need.length) return null;
+  const fieldAt = (col) => fields.find((x) => String(x.col_letter).toUpperCase() === String(col).toUpperCase());
+  const valueOfCol = (col) => { const f = fieldAt(col); return f ? String(values[f.id] ?? '').trim() : ''; };
+  // What the form wrote there: typed, or — a "logged-in user's name" field
+  // shown by its condition (Enquiry: Walk-in / Google / Referral go to
+  // whoever fills the form, 08-12-2026) — the user's own name.
   const typed = (col) => {
-    const f = fields.find((x) => String(x.col_letter).toUpperCase() === String(col).toUpperCase());
-    return f ? String(values[f.id] ?? '').trim() : '';
+    const f = fieldAt(col);
+    if (!f) return '';
+    if (f.auto_fill === 'user_name') {
+      const dep = String(f.depends_on || '').trim();
+      return !dep || matchesCondition(valueOfCol(dep), f.depends_value) ? String(user?.name || '').trim() : '';
+    }
+    return valueOfCol(col);
   };
   if (!need.every((r) => typed(r.col_letter))) return null;
   await writeStepDone({
