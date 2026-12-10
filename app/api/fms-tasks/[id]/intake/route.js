@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { sheetAccessMessage } from '@/lib/googleCreds';
 import { requireAccess, currentUser } from '@/lib/api';
-import { getFmsSheet, getIntakeFields, expandIntakeDeptOptions, submitIntakeRow, effectiveIntakeSheet, isSheetTimeout, getFullSteps, writeStepDone, extractSpreadsheetId } from '@/lib/fmsSheet';
+import { getFmsSheet, getIntakeFields, expandIntakeDeptOptions, submitIntakeRow, effectiveIntakeSheet, isSheetTimeout, getFullSteps, writeStepDone, extractSpreadsheetId, writeCells, fullTimestampIST } from '@/lib/fmsSheet';
 import { sendIntakePdf } from '@/lib/intakePdf';
 import { notifyEnquiryAssigned } from '@/lib/enquiryAlerts';
 import { matchesCondition } from '@/lib/fieldVisibility';
@@ -38,7 +38,39 @@ async function completeFirstStepFromIntake({ sheet, fields, values, result, user
     doerName: user?.name || '', doerId: user?.id || null,
   });
   await notifyEnquiryAssigned({ sheet, step: first, rowNumber: row }).catch((e) => console.error('[intake → assigned notify]', e.message));
+
+  // A walk-in has already met the team (10-12-2026, Megha ma'am: "agar
+  // walk-in hai to directly step 5"): Getting Touch is done (meeting: yes,
+  // today) and Update Meeting Status is done as a reschedule, which opens
+  // "Follow Up for Meeting" (step 5) — whose Done leads on to Share Quotation.
+  const source = fields.find((f) => /source\s*type/i.test(f.field_label || ''));
+  if (/enquiry/i.test(String(sheet.fms_name || '')) && source && /walk/i.test(valueOfCol(source.col_letter))) {
+    try { await skipWalkInToStep5({ sheet, row, user }); }
+    catch (e) { console.error('[intake → walk-in skip]', e.message); }
+  }
   return first.step_name;
+}
+
+async function skipWalkInToStep5({ sheet, row, user }) {
+  const steps = (await getFullSteps(sheet.id)).sort((a, b) => Number(a.step_order) - Number(b.step_order));
+  const touch = steps.find((s) => /getting\s*touch/i.test(s.step_name || ''));
+  const meeting = steps.find((s) => /update\s*meeting/i.test(s.step_name || ''));
+  if (!touch || !meeting) return;
+  const now = fullTimestampIST();
+  const today = now.slice(0, 10);
+  const field = (s, re) => (s.extraRows || []).find((r) => re.test(r.row_label || ''));
+  const fixed = field(touch, /meeting\s*fixed|status/i);
+  const date = field(touch, /date/i);
+  const status = field(meeting, /status/i);
+  const writes = [
+    { colLetter: touch.actual_col, rowNumber: row, value: now },
+    fixed && { colLetter: fixed.col_letter, rowNumber: row, value: 'Yes' },
+    date && { colLetter: date.col_letter, rowNumber: row, value: today },
+    { colLetter: meeting.actual_col, rowNumber: row, value: now },
+    status && { colLetter: status.col_letter, rowNumber: row, value: 'Reschedule' },
+  ].filter(Boolean);
+  await writeCells(sheet.sheet_id, sheet.sheet_name, writes);
+  void user;
 }
 
 // GET the configured intake-form fields, for rendering the "+ New Entry" form.
