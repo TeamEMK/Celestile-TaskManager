@@ -378,6 +378,36 @@ export default function DailyTaskClient() {
       }));
     } catch { /* leave the row as typed */ }
   }
+  // Phone or order no. typed → the client's details already in the system
+  // (Enquiry, CRM FMS, earlier Daily Task rows — /api/client-lookup) fill
+  // the boxes of this row that are still empty (14-12-2026 review).
+  const [lookupNote, setLookupNote] = useState('');
+  async function lookupClientInto(i, by, value) {
+    const v = String(value || '').trim();
+    if (!v || (by === 'phone' && v.replace(/\D/g, '').length < 10)) return;
+    try {
+      const d = await fetch(`/api/client-lookup?${by}=${encodeURIComponent(v)}`).then((r) => r.json());
+      if (!d?.found) return;
+      const map = {
+        client: d.client, clientNumber: d.phone, orderNumber: d.orderNumber,
+        arcName: d.arcName, arcPhone: d.arcPhone, siteLocation: d.location,
+        ...(isWalkin || isPayments ? { executive: d.executive } : {}),
+      };
+      setRows((rs) => rs.map((r, idx) => {
+        if (idx !== i) return r;
+        const key = by === 'phone' ? 'clientNumber' : 'orderNumber';
+        if (String(r[key] || '').trim() !== v) return r; // retyped meanwhile
+        const next = { ...r };
+        for (const [k, val] of Object.entries(map)) {
+          if (!val || !(k in r) || String(r[k] ?? '').trim()) continue;
+          next[k] = val;
+        }
+        return next;
+      }));
+      setLookupNote(`Row ${i + 1}: client found in ${(d.sources || []).join(', ')} — empty boxes filled in, please check.`);
+    } catch { /* nothing filled */ }
+  }
+
   const addRow = () => setRows((rs) => [...rs, blankRow()]);
   const dupRow = (i) => setRows((rs) => [...rs.slice(0, i + 1), { ...rs[i] }, ...rs.slice(i + 1)]);
   const delRow = (i) => setRows((rs) => rs.length === 1 ? [blankRow()] : rs.filter((_, idx) => idx !== i));
@@ -436,7 +466,7 @@ export default function DailyTaskClient() {
         body: JSON.stringify({ entryDate, doerId, doer, rows: clean }),
       });
       if (!res.ok) throw new Error((await res.json()).error || 'Failed');
-      setMsg('Submitted!');
+      setMsg('Submitted!'); setLookupNote('');
       setRows([blankRow()]);
       loadPast();
       if (isPayments) loadSalesMonth(); // today's Adv Paid moves the month total
@@ -699,7 +729,8 @@ export default function DailyTaskClient() {
                           </td>
                           <td className="table-td w-32">
                             <input type="text" inputMode="tel" className="input" placeholder="Phone no."
-                              value={r.clientNumber} onChange={(e) => setRow(i, 'clientNumber', e.target.value)} />
+                              value={r.clientNumber} onChange={(e) => setRow(i, 'clientNumber', e.target.value)}
+                              onBlur={(e) => lookupClientInto(i, 'phone', e.target.value)} />
                           </td>
                           <td className="table-td min-w-[120px]">
                             <input className="input" placeholder="Architect name"
@@ -742,7 +773,7 @@ export default function DailyTaskClient() {
                           <td className="table-td w-32">
                             <input className="input" placeholder="Order no."
                               value={r.orderNumber} onChange={(e) => setRow(i, 'orderNumber', e.target.value)}
-                              onBlur={(e) => lookupOrder(i, e.target.value)} />
+                              onBlur={(e) => { lookupOrder(i, e.target.value); lookupClientInto(i, 'order', e.target.value); }} />
                           </td>
                           <td className="table-td min-w-[120px]">
                             <input className="input" placeholder="Architect name"
@@ -794,12 +825,14 @@ export default function DailyTaskClient() {
                       {isSales ? (
                         <td className="table-td w-32">
                           <input type="text" inputMode="tel" className="input" placeholder="Phone no."
-                            value={r.clientNumber} onChange={(e) => setRow(i, 'clientNumber', e.target.value)} />
+                            value={r.clientNumber} onChange={(e) => setRow(i, 'clientNumber', e.target.value)}
+                            onBlur={(e) => lookupClientInto(i, 'phone', e.target.value)} />
                         </td>
                       ) : (
                         <td className="table-td">
                           <OrderNumberInput value={r.orderNumber}
-                            onChange={(e) => setRow(i, 'orderNumber', e.target.value)} />
+                            onChange={(e) => setRow(i, 'orderNumber', e.target.value)}
+                            onBlur={(e) => lookupClientInto(i, 'order', e.target.value)} />
                         </td>
                       )}
 
@@ -957,7 +990,8 @@ export default function DailyTaskClient() {
             )}
 
             <div className="flex items-center justify-end gap-2 mt-4 flex-wrap">
-              {msg && <span className="text-[12px] mr-auto">{msg}</span>}
+              {msg ? <span className="text-[12px] mr-auto">{msg}</span>
+                : lookupNote ? <span className="text-[12px] mr-auto text-sky-700">{lookupNote}</span> : null}
               <button className="btn-secondary" onClick={addRow}>+ Add Row</button>
               <button className="btn-warn" disabled={saving} onClick={submitAll}>
                 {saving ? 'Submitting…' : 'Submit All →'}

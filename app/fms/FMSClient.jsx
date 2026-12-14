@@ -1238,7 +1238,7 @@ function IntakeFormModal({ fmsId, fields, formName, onClose, onSaved }) {
     const t = setTimeout(async () => {
       const q = new URLSearchParams({ col: src.col_letter, value: String(values[src.id]).trim() });
       const d = await fetch(`/api/fms-tasks/${fmsId}/intake/prefill?${q}`).then((r) => r.json()).catch(() => ({}));
-      if (dead || !d?.row || !d.values) return;
+      if (dead || !d?.values || !Object.keys(d.values).length) return;
       const skip = (f) => f.auto_fill || f.field_type === 'upload' || prefillFrom.includes(f)
         || /area\s*name|order\s*value|time\s*stamp/i.test(f.field_label || '');
       setValues((s) => {
@@ -1252,7 +1252,9 @@ function IntakeFormModal({ fmsId, fields, formName, onClose, onSaved }) {
         }
         return next;
       });
-      setPrefillInfo(`Filled from the earlier entry (sheet row ${d.row}) — check them, and enter this area's name and value.`);
+      setPrefillInfo(d.row
+        ? `Filled from the earlier entry (sheet row ${d.row}) — check them, and enter this area's name and value.`
+        : `Client found (${d.from}) — empty boxes filled in, please check them.`);
     }, 600);
     return () => { dead = true; clearTimeout(t); };
     // eslint-disable-next-line react-hooks/exhaustive-deps

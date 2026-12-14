@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { requireAccess } from '@/lib/api';
 import { getFmsSheet, getIntakeFields, effectiveIntakeSheet, fetchRange } from '@/lib/fmsSheet';
 import { normalizeOrderNumber } from '@/lib/orderNumber';
+import { lookupClient } from '@/lib/clientLookup';
 
 /**
  * "Same order number / same phone → baaki details pehle wali entry se le lo,
@@ -26,33 +27,62 @@ export async function GET(req, { params }) {
     if (!/^[A-Z]{1,3}$/.test(col) || !typed) return NextResponse.json({ row: null });
     const sheet = await getFmsSheet(id);
     if (!sheet) return NextResponse.json({ error: 'FMS not found' }, { status: 404 });
-    // CRM flows only for now — a Factory form's per-area SFT / technology
-    // must not be copied from another area's entry.
-    if (!/crm/i.test(String(sheet.fms_name || ''))) return NextResponse.json({ row: null });
     const fields = await getIntakeFields(id);
-    const t = effectiveIntakeSheet(sheet);
-    const rows = await fetchRange(t.sheet_id, `${t.sheet_name}!A:BZ`);
-    const hr = parseInt(t.header_row) || 1;
-    const ci = colIdx(col);
     // Order numbers compare cleaned (H 1774 = H1774), phones by their last ten digits.
     const isPhone = /\d{6,}/.test(typed.replace(/\D/g, '')) && !/^[A-Za-z]/.test(typed);
     const key = isPhone ? digits(typed) : normalizeOrderNumber(typed);
     if (!key) return NextResponse.json({ row: null });
-    let hit = -1;
-    rows.forEach((r, i) => {
-      if (i < hr) return;
-      const v = r[ci];
-      if (v && (isPhone ? digits(v) === key : normalizeOrderNumber(v) === key)) hit = i;
-    });
-    if (hit < 0) return NextResponse.json({ row: null });
-    const r = rows[hit];
+
+    // CRM flows: the same order's other area entry, every form column — a
+    // Factory form's per-area SFT / technology must not be copied from
+    // another area's entry, so only CRM gets this.
+    if (/crm/i.test(String(sheet.fms_name || ''))) {
+      const t = effectiveIntakeSheet(sheet);
+      const rows = await fetchRange(t.sheet_id, `${t.sheet_name}!A:BZ`);
+      const hr = parseInt(t.header_row) || 1;
+      const ci = colIdx(col);
+      let hit = -1;
+      rows.forEach((r, i) => {
+        if (i < hr) return;
+        const v = r[ci];
+        if (v && (isPhone ? digits(v) === key : normalizeOrderNumber(v) === key)) hit = i;
+      });
+      if (hit >= 0) {
+        const r = rows[hit];
+        const values = {};
+        for (const f of fields) {
+          const c = String(f.col_letter || '').toUpperCase();
+          const v = String(r[colIdx(c)] ?? '').trim();
+          if (c && v) values[c] = v;
+        }
+        return NextResponse.json({ row: hit + 1, values });
+      }
+    }
+
+    // Any form: the client's identity from wherever the system already has
+    // it (lib/clientLookup.js, 14-12-2026 "phone / order no. daalte hi baaki
+    // sab aa jaaye") — name, phone, order no., architect, location.
+    const found = await lookupClient(isPhone ? { phone: typed } : { order: typed });
+    if (!found.found) return NextResponse.json({ row: null });
+    const label = (f) => String(f.field_label || '');
+    const pickFor = (f) => {
+      const l = label(f);
+      if (/phone|mobile|contact\s*no/i.test(l)) return /arc|architect/i.test(l) ? found.arcPhone : found.phone;
+      if (/client\s*name|full\s*name|customer\s*name|^\s*name\s*$/i.test(l)) return found.client;
+      if (/order\s*(no|number|#)/i.test(l)) return found.orderNumber;
+      if (/arc(hitect)?\.?\s*name|^\s*architect\s*$/i.test(l)) return found.arcName;
+      if (/location|address/i.test(l) && !/area\s*name/i.test(l)) return found.location;
+      if (/executive|sales\s*person/i.test(l) && f.field_type !== 'dropdown') return found.executive;
+      return '';
+    };
     const values = {};
     for (const f of fields) {
       const c = String(f.col_letter || '').toUpperCase();
-      const v = String(r[colIdx(c)] ?? '').trim();
-      if (c && v) values[c] = v;
+      const v = pickFor(f);
+      if (c && c !== col && v) values[c] = v;
     }
-    return NextResponse.json({ row: hit + 1, values });
+    if (!Object.keys(values).length) return NextResponse.json({ row: null });
+    return NextResponse.json({ row: null, from: found.sources.join(', '), values });
   } catch (err) {
     // A failed lookup just means nothing is filled in for them.
     console.error('[intake prefill]', err.message);

@@ -21,6 +21,7 @@ export default function OrderNumberInput({
   required,
   name,
   title,
+  onBlur,
 }) {
   const [touched, setTouched] = useState(false);
   const text = String(value ?? '');
@@ -41,7 +42,7 @@ export default function OrderNumberInput({
         value={text}
         autoComplete="off"
         onChange={(e) => onChange?.({ target: { value: normalizeOrderNumber(e.target.value), name } })}
-        onBlur={() => setTouched(true)}
+        onBlur={(e) => { setTouched(true); onBlur?.(e); }}
       />
       {invalid && <div className="text-[11px] text-red-500 mt-1">{ORDER_HINT}</div>}
     </>
