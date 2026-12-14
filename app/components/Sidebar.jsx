@@ -40,6 +40,7 @@ const SECTIONS = [
   { title: 'Operations', items: [
     { href: '/fms',           label: 'FMS',           icon: 'fms',          flag: 'fms' },
     { href: '/live-tracking', label: 'Live Tracking', icon: 'live' },
+    { href: '/order-master',  label: 'Order Master',  icon: 'clientmaster' },
     { href: '/production',    label: 'Factory Attendance', icon: 'production' },
     { href: '/masters',       label: 'Checklists',    icon: 'masters',      adminOnly: true, hidden: true },
     { href: '/client-master', label: 'Client Master', icon: 'clientmaster', adminOnly: true, hidden: true },

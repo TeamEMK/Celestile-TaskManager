@@ -3,6 +3,7 @@ import { requireAccess } from '@/lib/api';
 import { getFmsSheet, getIntakeFields, effectiveIntakeSheet, fetchRange } from '@/lib/fmsSheet';
 import { normalizeOrderNumber } from '@/lib/orderNumber';
 import { lookupClient } from '@/lib/clientLookup';
+import { masterFieldForLabel } from '@/lib/orderMaster';
 
 /**
  * "Same order number / same phone → baaki details pehle wali entry se le lo,
@@ -64,17 +65,18 @@ export async function GET(req, { params }) {
     // sab aa jaaye") — name, phone, order no., architect, location.
     const found = await lookupClient(isPhone ? { phone: typed } : { order: typed });
     if (!found.found) return NextResponse.json({ row: null });
-    const label = (f) => String(f.field_label || '');
+    const BY_FIELD = {
+      order_number: found.orderNumber, client_name: found.client, phone: found.phone, alt_phone: found.altPhone,
+      email: found.email, architect_name: found.arcName, architect_phone: found.arcPhone,
+      site_address: found.siteAddress || found.location, city: found.city, branch: found.branch,
+      executive: found.executive, crm: found.crm, lead_id: found.leadId,
+    };
     const pickFor = (f) => {
-      const l = label(f);
-      if (/phone|mobile|contact\s*no/i.test(l)) return /arc|architect/i.test(l) ? found.arcPhone : found.phone;
-      if (/client\s*name|full\s*name|customer\s*name|^\s*name\s*$/i.test(l)) return found.client;
-      if (/order\s*(no|number|#)/i.test(l)) return found.orderNumber;
-      if (/arc(hitect)?\.?\s*name|^\s*architect\s*$/i.test(l)) return found.arcName;
-      if (/location|address/i.test(l) && !/area\s*name/i.test(l)) return found.location;
-      // Not a box the form fills with whoever is filling it in.
-      if (/executive|sales\s*person/i.test(l) && f.field_type !== 'dropdown' && !f.auto_fill && !/filler/i.test(l)) return found.executive;
-      return '';
+      const k = masterFieldForLabel(f.field_label, f.field_type);
+      // Not a box the form fills with whoever is filling it in, nor a
+      // dropdown the old value may not be an option of.
+      if (!k || f.auto_fill || (k === 'executive' && f.field_type === 'dropdown')) return '';
+      return BY_FIELD[k] || '';
     };
     const values = {};
     for (const f of fields) {

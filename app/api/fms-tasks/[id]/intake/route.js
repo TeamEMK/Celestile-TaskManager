@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { rememberFromIntake } from '@/lib/orderMaster';
 import { sheetAccessMessage } from '@/lib/googleCreds';
 import { requireAccess, currentUser } from '@/lib/api';
 import { getFmsSheet, getIntakeFields, expandIntakeDeptOptions, submitIntakeRow, effectiveIntakeSheet, isSheetTimeout, getFullSteps, writeStepDone, extractSpreadsheetId, writeCells, fullTimestampIST } from '@/lib/fmsSheet';
@@ -113,6 +114,10 @@ export async function POST(req, { params }) {
     let firstStepDone = null;
     try { firstStepDone = await completeFirstStepFromIntake({ sheet, fields, values: values || {}, result, user }); }
     catch (e) { console.error('[intake → first step]', e.message); }
+    // The order's common details into the Order Master (only what it has
+    // blank) — typed once here, filled in everywhere after (14-12-2026).
+    try { await rememberFromIntake(fields, values || {}, { by: user?.name || '', fmsName: sheet.fms_name || sheet.sheet_name }); }
+    catch (e) { console.error('[intake → order master]', e.message); }
     return NextResponse.json({ success: true, ...result, pdf, firstStepDone });
   } catch (err) {
     const code = err?.code || err?.response?.status;
