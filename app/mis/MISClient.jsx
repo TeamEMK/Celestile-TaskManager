@@ -1,5 +1,5 @@
 'use client';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { HorizBarChart } from '@/app/components/Charts';
 import Icon from '@/app/components/Icon';
 import { StatCard } from '@/app/components/ui';
@@ -12,6 +12,7 @@ export default function MISClient({ initialRows = [], initialSummary = {}, initi
   const [tab,        setTab]        = useState(initialType);
   const [rows,       setRows]       = useState(initialRows);
   const [summary,    setSummary]    = useState(initialSummary);
+  const [period,     setPeriod]     = useState('');
   const [loading,    setLoading]    = useState(false);
   const [modal,      setModal]      = useState(null); // { row, tasks }
   const [taskLoad,   setTaskLoad]   = useState(false);
@@ -21,7 +22,16 @@ export default function MISClient({ initialRows = [], initialSummary = {}, initi
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const TABS = ['Delegation MIS', 'Checklist MIS', 'FMS MIS', 'All MIS'];
+  // Switching tab re-runs the report — it used to blank the page and wait
+  // for another Generate click.
+  const firstTab = useRef(true);
+  useEffect(() => {
+    if (firstTab.current) { firstTab.current = false; return; }
+    generate();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab]);
+
+  const TABS = ['All MIS', 'Delegation MIS', 'FMS MIS', 'Checklist MIS'];
 
   async function generate() {
     if (!start || !end) { alert('Please select Start Date and End Date first.'); return; }
@@ -29,9 +39,11 @@ export default function MISClient({ initialRows = [], initialSummary = {}, initi
     try {
       const res  = await fetch(`/api/mis?start=${start}&end=${end}&type=${encodeURIComponent(tab)}`);
       const json = await res.json();
-      setRows(json.rows || []);
+      // Best first — the table and both charts read top-down as a ranking.
+      setRows((json.rows || []).slice().sort((a, b) => b.score - a.score || b.total - a.total || String(a.name).localeCompare(String(b.name))));
       setSummary(json.summary || {});
-    } catch { setRows([]); setSummary({}); }
+      setPeriod(json.period || '');
+    } catch { setRows([]); setSummary({}); setPeriod(''); }
     setLoading(false);
   }
 
@@ -51,11 +63,11 @@ export default function MISClient({ initialRows = [], initialSummary = {}, initi
     // Every cell goes through csvEscape now - a name containing a comma used
     // to shift every column after it in the export.
     downloadCsv(`MIS_${tab.replace(/\s/g, '_')}_${start}_to_${end}.csv`,
-      ['#', 'Name', 'Total', 'Pending', 'Completed', 'Revised', 'Delayed', 'Score %'],
-      rows.map((r, i) => [i + 1, r.name, r.total, r.pending, r.completed, r.revised, r.delayed, r.score + '%']));
+      ['#', 'Name', 'Total', 'Pending', 'Completed', 'Revised', 'Delayed', 'Score %', ...(isAll ? ['Delegation', 'FMS', 'Checklist'] : [])],
+      rows.map((r, i) => [i + 1, r.name, r.total, r.pending, r.completed, r.revised, r.delayed, r.score + '%', ...(isAll ? [r.delegation, r.fms, r.checklist] : [])]));
   }
 
-  const isGood = (score) => score >= 0;
+  const isAll = tab === 'All MIS';
 
   return (
     <div className="space-y-5 animate-fade-in">
@@ -89,7 +101,7 @@ export default function MISClient({ initialRows = [], initialSummary = {}, initi
         </div>
         <div className="flex gap-2 flex-wrap pt-2 border-t border-slate-100">
           {TABS.map((t) => (
-            <button key={t} onClick={() => { setTab(t); setRows([]); setSummary({}); setModal(null); }}
+            <button key={t} onClick={() => { if (t !== tab) { setTab(t); setRows([]); setSummary({}); setPeriod(''); setModal(null); } }}
               className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition ${tab === t ? 'bg-primary-50 text-primary-700 border-primary-200' : 'text-slate-600 hover:bg-slate-50 border-slate-200 bg-white'}`}>
               {t}
             </button>
@@ -98,8 +110,14 @@ export default function MISClient({ initialRows = [], initialSummary = {}, initi
       </div>
 
       {/* Summary KPI cards */}
+      {period && (
+        <div className="text-xs text-slate-500 -mb-2">
+          <span className="font-semibold text-slate-700">{tab}</span> · {period}
+          {loading && <span className="ml-2 text-primary-600">updating…</span>}
+        </div>
+      )}
       {Object.keys(summary).length > 0 && (
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
           {Object.entries(summary).map(([k, v], i) => (
             <StatCard key={k} label={k} value={v} tone={SUMMARY_TONES[i % SUMMARY_TONES.length]} />
           ))}
@@ -112,7 +130,7 @@ export default function MISClient({ initialRows = [], initialSummary = {}, initi
           <HorizBarChart
             title="Completion Score by Employee"
             subtitle="Higher is better"
-            items={rows.filter(r => r.score >= 0).map(r => ({ name: r.name, value: r.score }))}
+            items={rows.map(r => ({ name: r.name, value: Math.max(0, r.score) }))}
             color="#10b981"
             icon="trophy"
             unit="%"
@@ -153,6 +171,7 @@ export default function MISClient({ initialRows = [], initialSummary = {}, initi
                   <th className="table-th">#</th>
                   <th className="table-th">Name <span className="normal-case font-normal text-slate-400">(click for details)</span></th>
                   <th className="table-th text-center">Total</th>
+                  {isAll && <th className="table-th text-center whitespace-nowrap">Delegation / FMS / Checklist</th>}
                   <th className="table-th text-center">Pending</th>
                   <th className="table-th text-center">Completed</th>
                   <th className="table-th text-center">Revised</th>
@@ -162,28 +181,23 @@ export default function MISClient({ initialRows = [], initialSummary = {}, initi
               </thead>
               <tbody>
                 {rows.map((r, i) => {
-                  const good     = isGood(r.score);
-                  const barWidth = Math.min(Math.abs(r.score), 100);
+                  const g        = grade(r);
+                  const barWidth = Math.max(0, Math.min(r.score, 100));
                   return (
                     <tr key={r.name} onClick={() => openDetail(r)} className="table-row cursor-pointer">
                       <td className="table-td text-xs text-slate-400 font-mono">{i + 1}</td>
                       <td className="table-td font-medium text-primary-600 hover:text-primary-800">{r.name}</td>
                       <td className="table-td text-center font-semibold text-slate-800">{r.total}</td>
+                      {isAll && <td className="table-td text-center text-xs text-slate-500 whitespace-nowrap">{r.delegation} / {r.fms} / {r.checklist}</td>}
                       <td className="table-td text-center font-semibold text-orange-500">{r.pending}</td>
                       <td className="table-td text-center font-semibold text-emerald-600">{r.completed}</td>
                       <td className="table-td text-center font-semibold text-amber-500">{r.revised}</td>
                       <td className="table-td text-center font-semibold text-red-500">{r.delayed}</td>
                       <td className="table-td min-w-[160px]">
-                        <div className={`font-bold text-sm ${good ? 'text-emerald-600' : 'text-red-500'}`}>
-                          {r.score > 0 ? '+' : ''}{r.score}%
-                        </div>
-                        <div className={`flex items-center gap-1 mt-0.5 text-[10px] font-medium ${good ? 'text-emerald-600' : 'text-red-500'}`}>
-                          {good
-                            ? <><svg className="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="m9 12 2 2 4-4"/><rect x="3" y="3" width="18" height="18" rx="2"/></svg> Perfect</>
-                            : <><svg className="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg> Needs Improvement</>}
-                        </div>
+                        <div className={`font-bold text-sm ${g.text}`}>{r.score}%</div>
+                        <div className={`mt-0.5 text-[10px] font-medium ${g.text}`}>{g.label}</div>
                         <div className="mt-1 h-1.5 w-full bg-slate-200 rounded-full overflow-hidden">
-                          <div className={`h-full rounded-full ${good ? 'bg-emerald-500' : 'bg-red-500'}`} style={{ width: `${barWidth}%` }} />
+                          <div className={`h-full rounded-full ${g.bar}`} style={{ width: `${barWidth}%` }} />
                         </div>
                       </td>
                     </tr>
@@ -204,7 +218,7 @@ export default function MISClient({ initialRows = [], initialSummary = {}, initi
 
             {/* Header */}
             <div className="flex items-center gap-3 px-6 py-4 border-b border-slate-100">
-              <div className={`w-10 h-10 rounded-xl grid place-items-center shrink-0 ${isGood(modal.row.score) ? 'bg-emerald-50 text-emerald-600' : 'bg-red-50 text-red-600'}`}>
+              <div className={`w-10 h-10 rounded-xl grid place-items-center shrink-0 ${grade(modal.row).soft}`}>
                 <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
               </div>
               <h2 className="flex-1 text-base font-semibold text-slate-900 font-display">
@@ -217,15 +231,11 @@ export default function MISClient({ initialRows = [], initialSummary = {}, initi
 
             {/* Score card */}
             <div className="px-6 py-4 border-b border-slate-100">
-              <div className={`text-4xl font-bold mb-1 ${isGood(modal.row.score) ? 'text-emerald-600' : 'text-red-500'}`}>
-                {modal.row.score > 0 ? '+' : ''}{modal.row.score}%
+              <div className={`text-4xl font-bold mb-1 ${grade(modal.row).text}`}>{modal.row.score}%</div>
+              <div className={`text-xs font-medium mb-2 ${grade(modal.row).text}`}>
+                {grade(modal.row).label}
+                {modal.row.pending > 0 && <span className="text-slate-500 font-normal"> · {modal.row.pending} pending{modal.row.delayed ? `, ${modal.row.delayed} past due date` : ''}</span>}
               </div>
-              {!isGood(modal.row.score) && (
-                <div className="text-xs text-amber-600 mb-2 flex items-center gap-1">
-                  <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>
-                  Score reduced because: {modal.row.pending} task(s) still pending
-                </div>
-              )}
               <div className="flex flex-wrap gap-3 mt-2">
                 {[
                   { label: 'Total',     val: modal.row.total,     color: 'text-slate-700',   icon: 'clipboard' },
@@ -279,7 +289,8 @@ export default function MISClient({ initialRows = [], initialSummary = {}, initi
                         <td className="table-td">
                           <span className={`pill text-[10px] ${
                             t['Status'] === 'done'             ? 'bg-emerald-50 text-emerald-700' :
-                            t['Status'] === 'pending'          ? 'bg-red-50 text-red-700' :
+                            t['Status'] === 'pending'          ? 'bg-orange-50 text-orange-700' :
+                            t['Status'] === 'delayed'          ? 'bg-red-50 text-red-700' :
                             t['Status'] === 'revise'           ? 'bg-amber-50 text-amber-700' :
                             t['Status'] === 'revise_requested' ? 'bg-orange-50 text-orange-700' :
                             'bg-slate-100 text-slate-600'
@@ -310,3 +321,12 @@ export default function MISClient({ initialRows = [], initialSummary = {}, initi
 const SUMMARY_TONES = ['gold', 'emerald', 'amber', 'violet', 'red'];
 
 function IconTable() { return <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18M9 3v18"/></svg>; }
+
+// Score bands — "Perfect" used to show for anything ≥ 0%, a 25% included.
+function grade(r) {
+  if (!r || !r.total) return { label: 'No tasks', text: 'text-slate-400', bar: 'bg-slate-300', soft: 'bg-slate-100 text-slate-500' };
+  if (r.score >= 90) return { label: 'Excellent', text: 'text-emerald-600', bar: 'bg-emerald-500', soft: 'bg-emerald-50 text-emerald-600' };
+  if (r.score >= 70) return { label: 'Good', text: 'text-lime-600', bar: 'bg-lime-500', soft: 'bg-lime-50 text-lime-600' };
+  if (r.score >= 40) return { label: 'Average', text: 'text-amber-600', bar: 'bg-amber-500', soft: 'bg-amber-50 text-amber-600' };
+  return { label: 'Needs Improvement', text: 'text-red-500', bar: 'bg-red-500', soft: 'bg-red-50 text-red-600' };
+}

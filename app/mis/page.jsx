@@ -14,7 +14,7 @@ export default async function MISPage({ searchParams }) {
   if (!isAdmin) redirect('/');
 
   const sp   = await searchParams;
-  const type = sp?.type || 'Delegation MIS';
+  const type = sp?.type || 'All MIS';
 
   const today = new Date();
   const weekAgo = new Date(today);

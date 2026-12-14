@@ -23,6 +23,9 @@ export async function GET(req) {
   const fromDT = start + ' 00:00:00';
   const toDT   = end   + ' 23:59:59';
 
+  const period = `${fmtDate(fromDT)} – ${fmtDate(toDT)}`;
+  const score = (e) => (e.total > 0 ? Math.round((e.completed / e.total) * 100 - (e.delayed / e.total) * 50) : 0);
+
   try {
     await ensureSchema();
 
@@ -39,8 +42,75 @@ export async function GET(req) {
       return day >= start && day <= end;
     };
 
+    // All MIS drill-down: delegations + FMS rows of one employee
+    if (employee && type === 'All MIS') {
+      const [[all], [users], fms] = await Promise.all([
+        pool.query(`SELECT description, due_date, created_at, status, delegated_by FROM delegations WHERE doer = ?`, [employee]),
+        pool.query('SELECT id, name FROM users'),
+        getFmsMisDetailRows(employee, start, end).catch(() => []),
+      ]);
+      const nameById = Object.fromEntries(users.map((u) => [String(u.id), u.name]));
+      const items = [
+        ...all.filter(inWindow).map((d) => ({
+          due: dstr(d.due_date) || dstr(d.created_at),
+          'Description': 'Delegation · ' + (d.description || '').substring(0, 100),
+          'Assigned By': nameById[String(d.delegated_by)] || d.delegated_by || '—',
+          'Status': d.status || '—',
+        })),
+        ...fms.map((d) => ({
+          due: d.dueDate,
+          'Description': `${d.fmsName} · ${d.stepName}${d.orderNo ? ` (${d.orderNo})` : ''}`,
+          'Assigned By': '—', 'Status': d.status,
+        })),
+      ].sort((a, b) => String(a.due).localeCompare(String(b.due)));
+      const rows = items.map(({ due, ...r }, i) => ({ '#': i + 1, ...r, 'Due Date': fmtDate(due) }));
+      return NextResponse.json({ rows, summary: {} });
+    }
+
+    // All MIS — Delegation + FMS + Checklist per employee. It used to be the
+    // Delegation MIS under another name.
+    if (type === 'All MIS') {
+      const key = (n) => String(n || '').trim().toLowerCase().replace(/\s+/g, ' ');
+      const [[dels], fmsRows, [[masters], [completions]]] = await Promise.all([
+        pool.query('SELECT doer, status, due_date, created_at FROM delegations'),
+        getFmsMisRows(start, end).catch(() => []),
+        Promise.all([
+          pool.query('SELECT id, assigned_to FROM masters'),
+          pool.query('SELECT master_id FROM checklist_completions WHERE date BETWEEN ? AND ?', [start, end]).catch(() => [[]]),
+        ]),
+      ]);
+      const empMap = {};
+      const emp = (name) => {
+        const k = key(name) || 'unknown';
+        return empMap[k] || (empMap[k] = { name: String(name || 'Unknown').trim(), total: 0, completed: 0, pending: 0, revised: 0, delayed: 0, delegation: 0, fms: 0, checklist: 0 });
+      };
+      for (const t of dels.filter(inWindow)) {
+        const e = emp(t.doer); e.total++; e.delegation++;
+        if (t.status === 'done') { e.completed++; continue; }
+        e.pending++;
+        if (t.status === 'revise' || t.status === 'revise_requested') e.revised++;
+        if (t.due_date && new Date(t.due_date) < now) e.delayed++;
+      }
+      for (const f of fmsRows) {
+        const e = emp(f.name);
+        e.total += f.total; e.fms += f.total; e.completed += f.completed; e.pending += f.pending; e.delayed += f.delayed;
+      }
+      const doneSet = new Set(completions.map((c) => String(c.master_id)));
+      for (const m of masters) {
+        const e = emp(m.assigned_to); e.total++; e.checklist++;
+        if (doneSet.has(String(m.id))) e.completed++; else e.pending++;
+      }
+      const rows = Object.values(empMap).map((e) => ({ ...e, score: score(e) }));
+      const sum = (f) => rows.reduce((s, e) => s + e[f], 0);
+      const summary = {
+        'Total Tasks': sum('total'), 'Employees': rows.length,
+        'Completed': sum('completed'), 'Pending': sum('pending'), 'Delayed': sum('delayed'),
+      };
+      return NextResponse.json({ rows, summary, period });
+    }
+
     // Drill-down: single employee
-    if (employee && (type === 'Delegation MIS' || type === 'All MIS')) {
+    if (employee && type === 'Delegation MIS') {
       const [[all], [users]] = await Promise.all([
         pool.query(
           `SELECT id, description, client, due_date, created_at, priority, status, delegated_by
@@ -61,7 +131,7 @@ export async function GET(req) {
     }
 
     // Delegation MIS
-    if (type === 'Delegation MIS' || type === 'All MIS') {
+    if (type === 'Delegation MIS') {
       const [all] = await pool.query('SELECT doer, status, due_date, created_at FROM delegations');
       const data = all.filter(inWindow)
         .sort((a, b) => String(a.doer || '').localeCompare(String(b.doer || '')));
@@ -83,16 +153,15 @@ export async function GET(req) {
       const rows = Object.values(empMap).map((e) => ({
         // 0–100 minus a delay penalty — the "- 1" that used to sit here capped
         // a perfect employee at exactly 0, so every score rendered negative.
-        ...e, score: e.total > 0 ? Math.round((e.completed / e.total) * 100 - (e.delayed / e.total) * 50) : 0,
+        ...e, score: score(e),
       }));
       const summary = {
         'Total Tasks': data.length, 'Employees': rows.length,
         'Completed': data.filter((d) => d.status === 'done').length,
         'Pending': data.filter((d) => d.status !== 'done').length,
-        'Delayed': data.filter((d) => d.status !== 'done' && d.due_date && new Date(d.due_date) < now).length,
-        'Period': `${fmtDate(fromDT)} – ${fmtDate(toDT)}`,
+        'Delayed': data.filter((d) => d.status !== 'done' && d.due_date && new Date(d.due_date) < now).length
       };
-      return NextResponse.json({ rows, summary });
+      return NextResponse.json({ rows, summary, period });
     }
 
     // Checklist MIS drill-down: single employee
@@ -136,16 +205,16 @@ export async function GET(req) {
       }));
       const summary = {
         'Total Checklists': masters.length, 'Employees': rows.length,
-        'Completions': completions.length, 'Period': `${fmtDate(fromDT)} – ${fmtDate(toDT)}`,
+        'Completions': completions.length,
       };
-      return NextResponse.json({ rows, summary });
+      return NextResponse.json({ rows, summary, period });
     }
 
     // FMS MIS drill-down: single employee
     if (employee && type === 'FMS MIS') {
       const detail = await getFmsMisDetailRows(employee, start, end);
       const rows = detail.map((d, i) => ({
-        '#': i + 1, 'Description': `${d.fmsName} · ${d.stepName}`,
+        '#': i + 1, 'Description': `${d.fmsName} · ${d.stepName}${d.orderNo ? ` (${d.orderNo})` : ''}`,
         'Assigned By': '—', 'Due Date': fmtDate(d.dueDate), 'Status': d.status,
       }));
       return NextResponse.json({ rows, summary: {} });
@@ -155,17 +224,16 @@ export async function GET(req) {
     if (type === 'FMS MIS') {
       const empRows = await getFmsMisRows(start, end);
       const rows = empRows.map((e) => ({
-        ...e, score: e.total > 0 ? Math.round((e.completed / e.total) * 100 - (e.delayed / e.total) * 50) : 0,
+        ...e, score: score(e),
       }));
       const totalTasks = empRows.reduce((s, e) => s + e.total, 0);
       const completed  = empRows.reduce((s, e) => s + e.completed, 0);
       const summary = {
         'Total Tasks': totalTasks, 'Employees': rows.length,
         'Completed': completed, 'Pending': totalTasks - completed,
-        'Delayed': empRows.reduce((s, e) => s + e.delayed, 0),
-        'Period': `${fmtDate(fromDT)} – ${fmtDate(toDT)}`,
+        'Delayed': empRows.reduce((s, e) => s + e.delayed, 0)
       };
-      return NextResponse.json({ rows, summary });
+      return NextResponse.json({ rows, summary, period });
     }
   } catch (err) {
     console.error('[MIS API]', err.message);
