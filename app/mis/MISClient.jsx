@@ -1,84 +1,115 @@
 'use client';
-import { useState, useEffect, useRef } from 'react';
-import { HorizBarChart } from '@/app/components/Charts';
-import Icon from '@/app/components/Icon';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { StatCard } from '@/app/components/ui';
 import DateField from '../components/DateField';
 import { downloadCsv } from '@/lib/csv';
 
-export default function MISClient({ initialRows = [], initialSummary = {}, initialStart, initialEnd, initialType }) {
-  const [start,      setStart]      = useState(initialStart);
-  const [end,        setEnd]        = useState(initialEnd);
-  const [tab,        setTab]        = useState(initialType);
-  const [rows,       setRows]       = useState(initialRows);
-  const [summary,    setSummary]    = useState(initialSummary);
-  const [period,     setPeriod]     = useState('');
-  const [loading,    setLoading]    = useState(false);
-  const [modal,      setModal]      = useState(null); // { row, tasks }
-  const [taskLoad,   setTaskLoad]   = useState(false);
+// MIS Report — per-employee table across Delegation / FMS / Checklist,
+// sortable on every column, each row opening that employee's task
+// breakdown (14-12-2026: "ese bnao report, sort and clickable").
 
-  useEffect(() => {
-    if (initialStart && initialEnd) generate();
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+const TABS = ['All MIS', 'Delegation MIS', 'FMS MIS', 'Checklist MIS'];
+const TYPE_META = {
+  checklist:  { label: 'Checklist',  short: 'CL',  icon: '✅' },
+  delegation: { label: 'Delegation', short: 'Del', icon: '📋' },
+  fms:        { label: 'FMS',        short: 'FMS', icon: '📊' },
+};
+const TYPE_ORDER = ['checklist', 'delegation', 'fms'];
 
-  // Switching tab re-runs the report — it used to blank the page and wait
-  // for another Generate click.
-  const firstTab = useRef(true);
-  useEffect(() => {
-    if (firstTab.current) { firstTab.current = false; return; }
-    generate();
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab]);
+export default function MISClient({ initialStart, initialEnd, initialType }) {
+  const [start,   setStart]   = useState(initialStart);
+  const [end,     setEnd]     = useState(initialEnd);
+  const [tab,     setTab]     = useState(TABS.includes(initialType) ? initialType : 'All MIS');
+  const [dept,    setDept]    = useState('');
+  const [rows,    setRows]    = useState([]);
+  const [summary, setSummary] = useState({});
+  const [period,  setPeriod]  = useState('');
+  const [loading, setLoading] = useState(false);
+  const [error,   setError]   = useState('');
+  const [sort,    setSort]    = useState({ key: 'score', dir: 'desc' });
+  const [modal,   setModal]   = useState(null); // { row, tasks|null }
+  const reqId = useRef(0);
 
-  const TABS = ['All MIS', 'Delegation MIS', 'FMS MIS', 'Checklist MIS'];
-
-  async function generate() {
-    if (!start || !end) { alert('Please select Start Date and End Date first.'); return; }
-    setLoading(true); setModal(null);
+  async function generate(forTab = tab) {
+    if (!start || !end) { setError('Select a start and end date.'); return; }
+    const id = ++reqId.current;
+    setLoading(true); setError(''); setModal(null);
     try {
-      const res  = await fetch(`/api/mis?start=${start}&end=${end}&type=${encodeURIComponent(tab)}`);
+      const res  = await fetch(`/api/mis?start=${start}&end=${end}&type=${encodeURIComponent(forTab)}`);
       const json = await res.json();
-      // Best first — the table and both charts read top-down as a ranking.
-      setRows((json.rows || []).slice().sort((a, b) => b.score - a.score || b.total - a.total || String(a.name).localeCompare(String(b.name))));
-      setSummary(json.summary || {});
-      setPeriod(json.period || '');
-    } catch { setRows([]); setSummary({}); setPeriod(''); }
-    setLoading(false);
+      if (id !== reqId.current) return;
+      if (!res.ok) throw new Error(json.error || 'Report failed');
+      setRows(json.rows || []); setSummary(json.summary || {}); setPeriod(json.period || '');
+    } catch (e) {
+      if (id !== reqId.current) return;
+      setRows([]); setSummary({}); setPeriod(''); setError(e.message);
+    }
+    if (id === reqId.current) setLoading(false);
   }
 
-  async function openDetail(r) {
-    setModal({ row: r, tasks: null });
-    setTaskLoad(true);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { generate(); }, []);
+
+  function switchTab(t) {
+    if (t === tab) return;
+    setTab(t); generate(t);
+  }
+
+  async function openDetail(row) {
+    setModal({ row, tasks: null });
     try {
-      const res  = await fetch(`/api/mis?start=${start}&end=${end}&type=${encodeURIComponent(tab)}&employee=${encodeURIComponent(r.name)}`);
+      const res  = await fetch(`/api/mis?start=${start}&end=${end}&type=${encodeURIComponent(tab)}&employee=${encodeURIComponent(row.name)}`);
       const json = await res.json();
-      setModal({ row: r, tasks: json.rows || [] });
-    } catch { setModal({ row: r, tasks: [] }); }
-    setTaskLoad(false);
+      setModal((m) => (m && m.row === row ? { row, tasks: json.tasks || [] } : m));
+    } catch { setModal((m) => (m && m.row === row ? { row, tasks: [] } : m)); }
+  }
+
+  const departments = useMemo(
+    () => [...new Set(rows.map((r) => r.department).filter(Boolean))].sort((a, b) => a.localeCompare(b)),
+    [rows]);
+
+  const shown = useMemo(() => {
+    const list = dept ? rows.filter((r) => (dept === '—' ? !r.department : r.department === dept)) : rows.slice();
+    const { key, dir } = sort;
+    const mul = dir === 'asc' ? 1 : -1;
+    list.sort((a, b) => {
+      const x = a[key], y = b[key];
+      const c = typeof x === 'string' || typeof y === 'string'
+        ? String(x || '').localeCompare(String(y || ''))
+        : (x ?? 0) - (y ?? 0);
+      return c * mul || String(a.name).localeCompare(String(b.name));
+    });
+    return list;
+  }, [rows, dept, sort]);
+
+  const shownSummary = useMemo(() => {
+    if (!dept) return summary;
+    const sum = (f) => shown.reduce((s, e) => s + (e[f] || 0), 0);
+    return { 'Total Tasks': sum('total'), 'Employees': shown.length, 'Completed': sum('completed'), 'Pending': sum('pending'), 'Delayed': sum('delayed') };
+  }, [dept, shown, summary]);
+
+  function toggleSort(key) {
+    setSort((s) => (s.key === key ? { key, dir: s.dir === 'asc' ? 'desc' : 'asc' } : { key, dir: key === 'name' || key === 'department' ? 'asc' : 'desc' }));
   }
 
   function exportCSV() {
-    if (!rows.length) { alert('Generate the report first.'); return; }
-    // Every cell goes through csvEscape now - a name containing a comma used
-    // to shift every column after it in the export.
+    if (!shown.length) { setError('Generate the report first.'); return; }
+    const parts = TYPE_ORDER.filter((t) => shown.some((r) => r.parts?.[t]));
     downloadCsv(`MIS_${tab.replace(/\s/g, '_')}_${start}_to_${end}.csv`,
-      ['#', 'Name', 'Total', 'Pending', 'Completed', 'Revised', 'Delayed', 'Score %', ...(isAll ? ['Delegation', 'FMS', 'Checklist'] : [])],
-      rows.map((r, i) => [i + 1, r.name, r.total, r.pending, r.completed, r.revised, r.delayed, r.score + '%', ...(isAll ? [r.delegation, r.fms, r.checklist] : [])]));
+      ['#', 'Employee', 'Department', 'Total', 'Pending', 'Completed', 'Delayed', 'Next Week Plan', 'Overall Score %',
+        ...parts.map((t) => `${TYPE_META[t].label} Score %`)],
+      shown.map((r, i) => [i + 1, r.name, r.department, r.total, r.pending, r.completed, r.delayed, r.nextWeek, r.score,
+        ...parts.map((t) => r.parts?.[t]?.score ?? '')]));
   }
-
-  const isAll = tab === 'All MIS';
 
   return (
     <div className="space-y-5 animate-fade-in">
-
-      {/* Header */}
       <div>
         <h1 className="page-title">MIS Report</h1>
         <p className="page-sub">Performance &amp; completion analytics across employees</p>
       </div>
 
-      {/* Filter bar */}
+      {/* Filters */}
       <div className="card p-5 space-y-4">
         <div className="flex items-end gap-3 flex-wrap">
           <div>
@@ -89,115 +120,98 @@ export default function MISClient({ initialRows = [], initialSummary = {}, initi
             <label className="label">End Date</label>
             <DateField value={end} onChange={(e) => setEnd(e.target.value)} className="input !w-44" />
           </div>
-          <button onClick={generate} disabled={loading} className="btn-primary">
-            {loading
-              ? <><svg className="w-4 h-4 animate-spin" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="3" strokeOpacity="0.25"/><path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" strokeWidth="3" strokeLinecap="round"/></svg> Generating…</>
-              : <><svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m7 14 4-4 4 4 5-6"/><path d="M3 3v18h18"/></svg> Generate</>}
+          <div>
+            <label className="label">Department</label>
+            <select value={dept} onChange={(e) => setDept(e.target.value)} className="input !w-52">
+              <option value="">All Departments</option>
+              {departments.map((d) => <option key={d} value={d}>{d}</option>)}
+              {rows.some((r) => !r.department) && <option value="—">No department</option>}
+            </select>
+          </div>
+          <button onClick={() => generate()} disabled={loading} className="btn-primary">
+            {loading ? <><Spinner /> Generating…</> : 'Generate'}
           </button>
-          <button onClick={exportCSV} className="btn-secondary">
-            <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg>
-            Export CSV
-          </button>
+          <button onClick={exportCSV} className="btn-secondary">⬇ Excel (CSV)</button>
         </div>
-        <div className="flex gap-2 flex-wrap pt-2 border-t border-slate-100">
+        <div className="inline-flex gap-1 p-1 rounded-xl bg-slate-100 flex-wrap">
           {TABS.map((t) => (
-            <button key={t} onClick={() => { if (t !== tab) { setTab(t); setRows([]); setSummary({}); setPeriod(''); setModal(null); } }}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition ${tab === t ? 'bg-primary-50 text-primary-700 border-primary-200' : 'text-slate-600 hover:bg-slate-50 border-slate-200 bg-white'}`}>
+            <button key={t} onClick={() => switchTab(t)}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition ${tab === t ? 'bg-white text-primary-700 shadow-sm' : 'text-slate-600 hover:text-slate-900'}`}>
               {t}
             </button>
           ))}
         </div>
       </div>
 
-      {/* Summary KPI cards */}
+      {error && <div className="rounded-lg border border-red-200 bg-red-50 text-red-700 text-sm px-4 py-2.5">{error}</div>}
+
       {period && (
         <div className="text-xs text-slate-500 -mb-2">
-          <span className="font-semibold text-slate-700">{tab}</span> · {period}
+          <span className="font-semibold text-slate-700">{tab}</span> · {period}{dept ? ` · ${dept === '—' ? 'No department' : dept}` : ''}
           {loading && <span className="ml-2 text-primary-600">updating…</span>}
         </div>
       )}
-      {Object.keys(summary).length > 0 && (
+      {Object.keys(shownSummary).length > 0 && (
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
-          {Object.entries(summary).map(([k, v], i) => (
-            <StatCard key={k} label={k} value={v} tone={SUMMARY_TONES[i % SUMMARY_TONES.length]} />
+          {Object.entries(shownSummary).map(([k, v], i) => (
+            <StatCard key={k} label={k} value={v} tone={['gold', 'emerald', 'amber', 'violet', 'red'][i % 5]} />
           ))}
         </div>
       )}
 
-      {/* Score chart */}
-      {rows.length > 0 && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <HorizBarChart
-            title="Completion Score by Employee"
-            subtitle="Higher is better"
-            items={rows.map(r => ({ name: r.name, value: Math.max(0, r.score) }))}
-            color="#10b981"
-            icon="trophy"
-            unit="%"
-          />
-          <HorizBarChart
-            title="Tasks Completed"
-            subtitle="Total tasks done in range"
-            items={rows.map(r => ({ name: r.name, value: r.completed })).sort((a, b) => b.value - a.value)}
-            color="#2563eb"
-            icon="check"
-          />
-        </div>
-      )}
-
-      {/* Table */}
+      {/* Employee table */}
       <div className="card overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-slate-100 flex items-center gap-2.5 bg-slate-50/60">
-          <div className="w-8 h-8 rounded-lg bg-primary-50 text-primary-600 grid place-items-center"><IconTable /></div>
-          <div>
-            <h2 className="text-[13.5px] font-semibold text-slate-900">Employee Report</h2>
-            <p className="text-[11.5px] text-slate-500">{rows.length} employee{rows.length === 1 ? '' : 's'} — click a row for task details</p>
-          </div>
-        </div>
-        {rows.length === 0 ? (
-          <div className="p-14 text-center">
-            <div className="w-14 h-14 rounded-2xl bg-primary-50 grid place-items-center mx-auto mb-3">
-              <svg className="w-7 h-7 text-primary-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 3v18h18"/><path d="m7 14 4-4 4 4 5-6"/></svg>
-            </div>
-            <div className="text-sm font-medium text-slate-800">
-              {Object.keys(summary).length > 0 ? 'No records in this period.' : 'Select a date range and click Generate.'}
-            </div>
+        {loading && !rows.length ? (
+          <div className="p-14 text-center text-sm text-slate-400"><Spinner className="mx-auto mb-2 text-primary-400" />Loading report…</div>
+        ) : !shown.length ? (
+          <div className="p-14 text-center text-sm font-medium text-slate-700">
+            {period ? 'No tasks in this period.' : 'Select a date range and click Generate.'}
           </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
-              <thead className="sticky top-0 bg-slate-50/95 backdrop-blur z-10">
+              <thead className="bg-slate-100/80">
                 <tr>
-                  <th className="table-th">#</th>
-                  <th className="table-th">Name <span className="normal-case font-normal text-slate-400">(click for details)</span></th>
-                  <th className="table-th text-center">Total</th>
-                  {isAll && <th className="table-th text-center whitespace-nowrap">Delegation / FMS / Checklist</th>}
-                  <th className="table-th text-center">Pending</th>
-                  <th className="table-th text-center">Completed</th>
-                  <th className="table-th text-center">Revised</th>
-                  <th className="table-th text-center">Delayed</th>
-                  <th className="table-th">Score %</th>
+                  <SortTh k="name" sort={sort} onSort={toggleSort} className="min-w-[200px]">
+                    Employee <span className="normal-case font-normal text-slate-400">(click for breakdown)</span>
+                  </SortTh>
+                  <SortTh k="total" sort={sort} onSort={toggleSort} center>Total</SortTh>
+                  <SortTh k="pending" sort={sort} onSort={toggleSort} center>Pending</SortTh>
+                  <SortTh k="completed" sort={sort} onSort={toggleSort} center>Completed</SortTh>
+                  <SortTh k="delayed" sort={sort} onSort={toggleSort} center>Delayed</SortTh>
+                  <SortTh k="nextWeek" sort={sort} onSort={toggleSort} center>📅 Next Week Plan</SortTh>
+                  <SortTh k="score" sort={sort} onSort={toggleSort} className="min-w-[230px]">Overall Score</SortTh>
                 </tr>
               </thead>
               <tbody>
-                {rows.map((r, i) => {
-                  const g        = grade(r);
-                  const barWidth = Math.max(0, Math.min(r.score, 100));
+                {shown.map((r) => {
+                  const g = grade(r.score, r.total);
                   return (
-                    <tr key={r.name} onClick={() => openDetail(r)} className="table-row cursor-pointer">
-                      <td className="table-td text-xs text-slate-400 font-mono">{i + 1}</td>
-                      <td className="table-td font-medium text-primary-600 hover:text-primary-800">{r.name}</td>
-                      <td className="table-td text-center font-semibold text-slate-800">{r.total}</td>
-                      {isAll && <td className="table-td text-center text-xs text-slate-500 whitespace-nowrap">{r.delegation} / {r.fms} / {r.checklist}</td>}
-                      <td className="table-td text-center font-semibold text-orange-500">{r.pending}</td>
-                      <td className="table-td text-center font-semibold text-emerald-600">{r.completed}</td>
-                      <td className="table-td text-center font-semibold text-amber-500">{r.revised}</td>
-                      <td className="table-td text-center font-semibold text-red-500">{r.delayed}</td>
-                      <td className="table-td min-w-[160px]">
-                        <div className={`font-bold text-sm ${g.text}`}>{r.score}%</div>
-                        <div className={`mt-0.5 text-[10px] font-medium ${g.text}`}>{g.label}</div>
+                    <tr key={r.name} onClick={() => openDetail(r)} className="border-t border-slate-100 hover:bg-primary-50/40 cursor-pointer transition">
+                      <td className="px-4 py-3.5">
+                        <div className="font-semibold text-primary-700 underline underline-offset-2 decoration-primary-300">{r.name}</div>
+                        <div className="text-[11.5px] text-slate-500">{r.department || '—'}</div>
+                      </td>
+                      <td className="px-4 py-3.5 text-center font-bold text-slate-800 tabular-nums">{r.total}</td>
+                      <td className="px-4 py-3.5 text-center font-semibold text-red-600 tabular-nums">{r.pending}</td>
+                      <td className="px-4 py-3.5 text-center font-semibold text-emerald-600 tabular-nums">{r.completed}</td>
+                      <td className="px-4 py-3.5 text-center font-semibold text-red-600 tabular-nums">{r.delayed}</td>
+                      <td className="px-4 py-3.5 text-center text-slate-600 tabular-nums">{r.nextWeek || '—'}</td>
+                      <td className="px-4 py-3">
+                        <div className="flex flex-wrap gap-1 mb-1">
+                          {TYPE_ORDER.filter((t) => r.parts?.[t]?.total).map((t) => {
+                            const ps = r.parts[t].score;
+                            return (
+                              <span key={t} className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${grade(ps, 1).chip}`}>
+                                {TYPE_META[t].short}: {ps}%
+                              </span>
+                            );
+                          })}
+                        </div>
+                        <div className={`text-base font-bold tabular-nums ${g.text}`}>{r.score}%</div>
+                        <div className={`text-[10.5px] font-medium ${g.text}`}>{g.label}</div>
                         <div className="mt-1 h-1.5 w-full bg-slate-200 rounded-full overflow-hidden">
-                          <div className={`h-full rounded-full ${g.bar}`} style={{ width: `${barWidth}%` }} />
+                          <div className={`h-full rounded-full ${g.bar}`} style={{ width: `${Math.max(0, Math.min(r.score, 100))}%` }} />
                         </div>
                       </td>
                     </tr>
@@ -209,124 +223,206 @@ export default function MISClient({ initialRows = [], initialSummary = {}, initi
         )}
       </div>
 
-      {/* ── Detail Popup Modal ── */}
-      {modal && (
-        <div className="fixed inset-0 bg-slate-900/25 backdrop-blur-sm z-50 flex items-start justify-center overflow-y-auto pt-10 px-4 pb-4"
-          onClick={() => setModal(null)}>
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-2xl max-h-[85vh] flex flex-col"
-            onClick={(e) => e.stopPropagation()}>
-
-            {/* Header */}
-            <div className="flex items-center gap-3 px-6 py-4 border-b border-slate-100">
-              <div className={`w-10 h-10 rounded-xl grid place-items-center shrink-0 ${grade(modal.row).soft}`}>
-                <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-              </div>
-              <h2 className="flex-1 text-base font-semibold text-slate-900 font-display">
-                {modal.row.name} <span className="text-slate-400 font-normal">— {tab}</span>
-              </h2>
-              <button onClick={() => setModal(null)} className="btn-ghost w-8 h-8 !p-0 shrink-0">
-                <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
-              </button>
-            </div>
-
-            {/* Score card */}
-            <div className="px-6 py-4 border-b border-slate-100">
-              <div className={`text-4xl font-bold mb-1 ${grade(modal.row).text}`}>{modal.row.score}%</div>
-              <div className={`text-xs font-medium mb-2 ${grade(modal.row).text}`}>
-                {grade(modal.row).label}
-                {modal.row.pending > 0 && <span className="text-slate-500 font-normal"> · {modal.row.pending} pending{modal.row.delayed ? `, ${modal.row.delayed} past due date` : ''}</span>}
-              </div>
-              <div className="flex flex-wrap gap-3 mt-2">
-                {[
-                  { label: 'Total',     val: modal.row.total,     color: 'text-slate-700',   icon: 'clipboard' },
-                  { label: 'Done',      val: modal.row.completed, color: 'text-emerald-600', icon: 'check' },
-                  { label: 'Pending',   val: modal.row.pending,   color: 'text-orange-500',  icon: 'clock' },
-                  { label: 'Delayed',   val: modal.row.delayed,   color: 'text-red-500',     icon: 'dot' },
-                  { label: 'Revised',   val: modal.row.revised,   color: 'text-amber-500',   icon: 'refresh' },
-                ].map(({ label, val, color, icon }) => (
-                  <div key={label} className={`text-sm font-semibold ${color} flex items-center gap-1`}>
-                    <Icon name={icon} className="w-3.5 h-3.5" /> {label}: <span className="font-bold">{val}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {/* Task list */}
-            <div className="flex-1 overflow-y-auto">
-              <div className="px-6 py-3 text-[10px] uppercase tracking-wider font-semibold text-slate-400 border-b border-slate-100">
-                All Tasks in Date Range
-              </div>
-              {taskLoad ? (
-                <div className="p-8 text-center text-sm text-slate-400">
-                  <svg className="w-5 h-5 animate-spin mx-auto mb-2 text-primary-400" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="3" strokeOpacity="0.25"/><path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" strokeWidth="3" strokeLinecap="round"/></svg>
-                  Loading…
-                </div>
-              ) : !modal.tasks?.length ? (
-                <div className="p-10 text-center">
-                  <div className="w-12 h-12 rounded-2xl bg-slate-100 grid place-items-center mx-auto mb-2">
-                    <svg className="w-6 h-6 text-slate-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 3v18h18"/><path d="m7 14 4-4 4 4 5-6"/></svg>
-                  </div>
-                  <div className="text-sm text-slate-400">No tasks found.</div>
-                </div>
-              ) : (
-                <table className="w-full text-sm">
-                  <thead className="sticky top-0 bg-slate-50/95 backdrop-blur">
-                    <tr>
-                      <th className="table-th">#</th>
-                      <th className="table-th">Description</th>
-                      <th className="table-th">Assigned By</th>
-                      <th className="table-th">Due Date</th>
-                      <th className="table-th">Status</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {modal.tasks.map((t, j) => (
-                      <tr key={j} className="table-row">
-                        <td className="table-td text-slate-400">{j + 1}</td>
-                        <td className="table-td text-slate-700 max-w-[260px]">{t['Description']}</td>
-                        <td className="table-td text-slate-500 whitespace-nowrap">{t['Assigned By'] || t['AssignedBy'] || '—'}</td>
-                        <td className="table-td text-slate-500 whitespace-nowrap">{t['Due Date']}</td>
-                        <td className="table-td">
-                          <span className={`pill text-[10px] ${
-                            t['Status'] === 'done'             ? 'bg-emerald-50 text-emerald-700' :
-                            t['Status'] === 'pending'          ? 'bg-orange-50 text-orange-700' :
-                            t['Status'] === 'delayed'          ? 'bg-red-50 text-red-700' :
-                            t['Status'] === 'revise'           ? 'bg-amber-50 text-amber-700' :
-                            t['Status'] === 'revise_requested' ? 'bg-orange-50 text-orange-700' :
-                            'bg-slate-100 text-slate-600'
-                          }`}>
-                            {t['Status']}
-                          </span>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </div>
-
-            {/* Footer */}
-            <div className="px-6 py-4 border-t border-slate-100 flex justify-end">
-              <button onClick={() => setModal(null)} className="btn-secondary">Close</button>
-            </div>
-          </div>
-        </div>
-      )}
+      {modal && <DetailModal modal={modal} tab={tab} onClose={() => setModal(null)} />}
     </div>
   );
 }
 
-// Card accent rails, cycled per summary tile ('gold' leads — the old 'blue'
-// name here was already mapped to gold).
-const SUMMARY_TONES = ['gold', 'emerald', 'amber', 'violet', 'red'];
+function SortTh({ k, sort, onSort, center, className = '', children }) {
+  const active = sort.key === k;
+  return (
+    <th onClick={() => onSort(k)}
+      className={`table-th select-none cursor-pointer hover:text-slate-900 whitespace-nowrap ${center ? 'text-center' : ''} ${className}`}>
+      {children}
+      <span className={`ml-1 ${active ? 'text-primary-600' : 'text-slate-300'}`}>{active ? (sort.dir === 'asc' ? '▲' : '▼') : '↕'}</span>
+    </th>
+  );
+}
 
-function IconTable() { return <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18M9 3v18"/></svg>; }
+const STATUS = {
+  done:    { label: 'Done',    cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
+  pending: { label: 'Pending', cls: 'bg-amber-50 text-amber-700 border-amber-200' },
+  delayed: { label: 'Pending', cls: 'bg-red-50 text-red-700 border-red-200' },
+  revise:  { label: 'Revise',  cls: 'bg-orange-50 text-orange-700 border-orange-200' },
+};
+
+function DetailModal({ modal, tab, onClose }) {
+  const { row, tasks } = modal;
+  const [full,   setFull]   = useState(false);
+  const [type,   setType]   = useState('');
+  const [status, setStatus] = useState('');
+  const [q,      setQ]      = useState('');
+
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  const types = TYPE_ORDER.filter((t) => row.parts?.[t]);
+  const filtered = useMemo(() => {
+    const needle = q.trim().toLowerCase();
+    return (tasks || []).filter((t) => (!type || t.type === type)
+      && (!status || (status === 'next' ? t.nextWeek : !t.nextWeek && (status === 'pending' ? t.status !== 'done' : t.status === status)))
+      && (!needle || [t.description, t.assignedBy, t.remark].some((v) => String(v || '').toLowerCase().includes(needle))));
+  }, [tasks, type, status, q]);
+
+  const groups = [];
+  for (const t of TYPE_ORDER) {
+    const list = filtered.filter((x) => x.type === t && !x.nextWeek);
+    if (list.length) groups.push({ key: t, title: `${TYPE_META[t].icon} ${TYPE_META[t].label} (${list.length} tasks)`, score: row.parts?.[t]?.score, list });
+  }
+  const next = filtered.filter((x) => x.nextWeek);
+  if (next.length) groups.push({ key: 'next', title: `📅 Next Week Plan (${next.length} tasks)`, list: next });
+
+  const g = grade(row.score, row.total);
+  const typeTitle = tab === 'All MIS' ? 'Checklist + Delegation + FMS' : tab.replace(' MIS', '');
+
+  return (
+    <div className="fixed inset-0 bg-slate-900/30 backdrop-blur-sm z-50 flex items-start justify-center overflow-y-auto p-4" onClick={onClose}>
+      <div onClick={(e) => e.stopPropagation()}
+        className={`bg-white rounded-2xl shadow-2xl w-full flex flex-col ${full ? 'max-w-none h-[calc(100vh-2rem)]' : 'max-w-6xl max-h-[90vh] mt-6'}`}>
+        <div className="flex items-center gap-3 px-6 py-4 border-b border-slate-100">
+          <h2 className="flex-1 text-base font-bold text-slate-900">
+            {row.name} — All Tasks ({typeTitle})
+            {row.department && <span className="ml-2 text-xs font-normal text-slate-500">{row.department}</span>}
+          </h2>
+          <button onClick={() => setFull((f) => !f)} className="btn-ghost w-8 h-8 !p-0" title={full ? 'Exit full screen' : 'Full screen'}>⛶</button>
+          <button onClick={onClose} className="btn-ghost w-8 h-8 !p-0" title="Close">✕</button>
+        </div>
+
+        <div className="mx-6 mt-4 rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3">
+          <div className="flex flex-wrap items-stretch gap-3">
+            <div className="pr-4">
+              <div className="text-[10.5px] font-bold uppercase tracking-wider text-slate-500">Overall MIS Score</div>
+              <div className={`text-3xl font-extrabold tabular-nums ${g.text}`}>{row.score}%</div>
+              <div className={`text-[11px] font-medium ${g.text}`}>{g.label}</div>
+            </div>
+            {types.map((t) => {
+              const p = row.parts[t];
+              const pg = grade(p.score, p.total);
+              return (
+                <button key={t} onClick={() => setType((cur) => (cur === t ? '' : t))}
+                  className={`min-w-[140px] text-left rounded-lg border bg-white px-3 py-2 transition ${type === t ? 'border-primary-400 ring-2 ring-primary-100' : 'border-slate-200 hover:border-slate-300'}`}>
+                  <div className="text-[10.5px] font-bold uppercase tracking-wider text-slate-600">{TYPE_META[t].icon} {TYPE_META[t].label}</div>
+                  <div className={`text-lg font-bold tabular-nums ${p.total ? pg.text : 'text-slate-400'}`}>{p.total ? `${p.score}%` : '—'}</div>
+                  <div className="text-[11px] text-slate-500">{p.total} task(s) · {p.completed} done</div>
+                </button>
+              );
+            })}
+          </div>
+          <div className="flex flex-wrap gap-4 text-sm font-semibold">
+            <span className="text-slate-700">Total: {row.total}</span>
+            <span className="text-emerald-600">Done: {row.completed}</span>
+            <span className="text-amber-600">Pending: {row.pending}</span>
+            <span className="text-red-600">Delayed: {row.delayed}</span>
+            {row.nextWeek > 0 && <span className="text-slate-500">Next week: {row.nextWeek}</span>}
+          </div>
+          <div className="flex flex-wrap gap-2 items-center">
+            <select value={type} onChange={(e) => setType(e.target.value)} className="input !w-40 !py-1.5 text-sm">
+              <option value="">All types</option>
+              {types.map((t) => <option key={t} value={t}>{TYPE_META[t].label}</option>)}
+            </select>
+            <select value={status} onChange={(e) => setStatus(e.target.value)} className="input !w-44 !py-1.5 text-sm">
+              <option value="">All statuses</option>
+              <option value="done">Done</option>
+              <option value="pending">Pending (all)</option>
+              <option value="delayed">Overdue</option>
+              <option value="revise">Revise</option>
+              <option value="next">Next week plan</option>
+            </select>
+            <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="🔍 Search task / assigned by / remark…" className="input !w-80 !py-1.5 text-sm" />
+            <button onClick={() => { setType(''); setStatus(''); setQ(''); }} className="btn-secondary !py-1.5 text-sm">Reset</button>
+            <span className="text-xs text-slate-500">{filtered.length} rows</span>
+          </div>
+        </div>
+
+        <div className="px-6 pt-4 pb-1 text-[10.5px] font-bold uppercase tracking-wider text-slate-500">All tasks in date range</div>
+        <div className="flex-1 overflow-auto mx-6 mb-4 border border-slate-200 rounded-xl min-h-[200px]">
+          {tasks === null ? (
+            <div className="p-10 text-center text-sm text-slate-400"><Spinner className="mx-auto mb-2 text-primary-400" />Loading…</div>
+          ) : !groups.length ? (
+            <div className="p-10 text-center text-sm text-slate-400">No tasks found.</div>
+          ) : (
+            <table className="w-full text-sm">
+              <thead className="sticky top-0 bg-slate-50 z-10">
+                <tr>
+                  <th className="table-th">Description</th>
+                  <th className="table-th">Assigned By</th>
+                  <th className="table-th">Due Date</th>
+                  <th className="table-th">Status</th>
+                  <th className="table-th">Completed Date</th>
+                  <th className="table-th">Remark</th>
+                </tr>
+              </thead>
+              <tbody>
+                {groups.map((grp) => (
+                  <GroupRows key={grp.key} grp={grp} />
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+        <div className="px-6 py-3 border-t border-slate-100 flex justify-end">
+          <button onClick={onClose} className="btn-secondary">Close</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function GroupRows({ grp }) {
+  const gg = grp.score == null ? null : grade(grp.score, 1);
+  return (
+    <>
+      <tr className="bg-slate-50/80 border-t border-slate-200">
+        <td colSpan={6} className={`px-4 py-2 text-[13px] font-bold ${gg ? gg.text : 'text-slate-600'}`}>
+          {grp.title}{gg ? ` — Score: ${grp.score}%` : ''}
+        </td>
+      </tr>
+      {grp.list.map((t, i) => {
+        const st = STATUS[t.status] || { label: t.status, cls: 'bg-slate-50 text-slate-600 border-slate-200' };
+        return (
+          <tr key={`${grp.key}-${i}`} className="border-t border-slate-100">
+            <td className="px-4 py-2.5 text-slate-800 max-w-[420px]">{t.description}</td>
+            <td className="px-4 py-2.5 text-slate-500 whitespace-nowrap">{t.assignedBy || '—'}</td>
+            <td className="px-4 py-2.5 text-slate-600 whitespace-nowrap tabular-nums">{dmy(t.dueDate)}</td>
+            <td className="px-4 py-2.5"><span className={`text-[11px] font-semibold px-2 py-0.5 rounded-full border ${st.cls}`}>{t.nextWeek ? 'Planned' : st.label}</span></td>
+            <td className="px-4 py-2.5 whitespace-nowrap text-[12.5px]">
+              {t.status === 'done' ? <span className="text-emerald-700">{dmy(t.completedDate)}</span>
+                : t.status === 'delayed' && !t.nextWeek ? <span className="text-red-600 font-semibold">⏰ Overdue</span>
+                : <span className="text-slate-400">—</span>}
+            </td>
+            <td className="px-4 py-2.5 text-slate-500 max-w-[220px] text-[12.5px]">{t.remark || '—'}</td>
+          </tr>
+        );
+      })}
+    </>
+  );
+}
+
+// yyyy-mm-dd → dd-mm-yyyy; anything else (an FMS actual like
+// "10/12/2026 14:22:00") is shown as written.
+function dmy(v) {
+  if (!v) return '—';
+  const m = String(v).match(/^(\d{4})-(\d{2})-(\d{2})/);
+  return m ? `${m[3]}-${m[2]}-${m[1]}` : String(v);
+}
 
 // Score bands — "Perfect" used to show for anything ≥ 0%, a 25% included.
-function grade(r) {
-  if (!r || !r.total) return { label: 'No tasks', text: 'text-slate-400', bar: 'bg-slate-300', soft: 'bg-slate-100 text-slate-500' };
-  if (r.score >= 90) return { label: 'Excellent', text: 'text-emerald-600', bar: 'bg-emerald-500', soft: 'bg-emerald-50 text-emerald-600' };
-  if (r.score >= 70) return { label: 'Good', text: 'text-lime-600', bar: 'bg-lime-500', soft: 'bg-lime-50 text-lime-600' };
-  if (r.score >= 40) return { label: 'Average', text: 'text-amber-600', bar: 'bg-amber-500', soft: 'bg-amber-50 text-amber-600' };
-  return { label: 'Needs Improvement', text: 'text-red-500', bar: 'bg-red-500', soft: 'bg-red-50 text-red-600' };
+function grade(score, total) {
+  if (!total || score == null) return { label: 'No tasks', text: 'text-slate-400', bar: 'bg-slate-300', chip: 'bg-slate-50 text-slate-500 border-slate-200' };
+  if (score >= 90) return { label: 'Excellent', text: 'text-emerald-600', bar: 'bg-emerald-500', chip: 'bg-emerald-50 text-emerald-700 border-emerald-200' };
+  if (score >= 70) return { label: 'Good', text: 'text-lime-600', bar: 'bg-lime-500', chip: 'bg-lime-50 text-lime-700 border-lime-200' };
+  if (score >= 40) return { label: 'Average', text: 'text-amber-600', bar: 'bg-amber-500', chip: 'bg-amber-50 text-amber-700 border-amber-200' };
+  return { label: 'Needs Improvement', text: 'text-red-500', bar: 'bg-red-500', chip: 'bg-red-50 text-red-700 border-red-200' };
+}
+
+function Spinner({ className = '' }) {
+  return (
+    <svg className={`w-4 h-4 animate-spin ${className}`} viewBox="0 0 24 24" fill="none">
+      <circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="3" strokeOpacity="0.25" />
+      <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
+    </svg>
+  );
 }
