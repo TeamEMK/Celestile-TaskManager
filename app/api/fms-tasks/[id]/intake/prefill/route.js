@@ -72,7 +72,8 @@ export async function GET(req, { params }) {
       if (/order\s*(no|number|#)/i.test(l)) return found.orderNumber;
       if (/arc(hitect)?\.?\s*name|^\s*architect\s*$/i.test(l)) return found.arcName;
       if (/location|address/i.test(l) && !/area\s*name/i.test(l)) return found.location;
-      if (/executive|sales\s*person/i.test(l) && f.field_type !== 'dropdown') return found.executive;
+      // Not a box the form fills with whoever is filling it in.
+      if (/executive|sales\s*person/i.test(l) && f.field_type !== 'dropdown' && !f.auto_fill && !/filler/i.test(l)) return found.executive;
       return '';
     };
     const values = {};
