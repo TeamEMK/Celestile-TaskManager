@@ -1,9 +1,8 @@
 import { NextResponse } from 'next/server';
-import { pool, ensureSchema } from '@/lib/db';
 import { timingSafeEqual } from '@/lib/api';
-import { istDateStr, toEntry, salesMonthSummary, eaReportSig } from '@/lib/dailyReport';
+import { istDateStr, salesMonthSummary, eaReportSig } from '@/lib/dailyReport';
 import { generateEaReportPdf } from '@/lib/ea-report-pdf';
-import { enquiryWalkinsOn } from '@/lib/enquiryWalkins';
+import { eaReportData } from '@/lib/eaReport';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -22,20 +21,10 @@ export async function GET(req) {
     if (!timingSafeEqual(sig, eaReportSig(date)))
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
-    await ensureSchema();
-    // Plain SELECT + JS filter — the Sheets SQL engine has no DATE()/LIKE.
-    const [all] = await pool.query('SELECT * FROM daily_tasks');
-    const rows = (all || []).filter((r) => String(r.entry_date || '').slice(0, 10) === date);
-    // Daily Task walk-ins plus the day's Walk-in enquiries from the Enquiry
-    // Management FMS (lib/enquiryWalkins.js, 04-12-2026).
-    const walkins  = [
-      ...rows.filter((r) => r.department === 'Walk-in').map(toEntry),
-      ...await enquiryWalkinsOn(date),
-    ];
-    const payments = rows.filter((r) => r.department === 'Sales Payment').map(toEntry);
+    const { walkins, payments, enquiries } = await eaReportData(date);
     const sales = await salesMonthSummary(date.slice(0, 7), date);
 
-    const pdf = await generateEaReportPdf({ dateStr: date, walkins, payments, sales });
+    const pdf = await generateEaReportPdf({ dateStr: date, walkins, payments, sales, enquiries });
     return new NextResponse(pdf, {
       status: 200,
       headers: {

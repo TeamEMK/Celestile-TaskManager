@@ -51,6 +51,7 @@ const BLR_SALES_TASK_TYPES = [
   'Quotation Modification',
   'Follow up call',
   'Cold calling',
+  'Collection',
 ];
 
 /* ── Hyderabad Sales constants ───────────────────────────────────────── */
@@ -63,7 +64,13 @@ const HYD_SALES_TASK_TYPES = [
   'Cold calling',
   'Drawing Request',
   'Material order Request',
+  'Collection',
 ];
+
+// A Sales "Collection" row carries the payment itself (order no., amount,
+// mode) and is counted in the Payments report — the sales person no longer
+// fills a separate sales report (14-12-2026 review).
+const isCollection = (t) => /^collection$/i.test(String(t || '').trim());
 
 /* ── Executive Assistant constants ───────────────────────────────────── */
 const OLD_NEW_OPTIONS = ['Old Client', 'New Client'];
@@ -96,6 +103,7 @@ const blankDesignerRow = () => ({
 const blankSalesRow = () => ({
   client: '', clientNumber: '', taskType: '', description: '',
   areaName: '', siteLocation: '', minutes: '',
+  orderNumber: '', receivedToday: '', modeOfPay: '',
 });
 const blankWalkinRow = () => ({
   client: '', clientNumber: '', arcName: '', arcPhone: '',
@@ -407,6 +415,8 @@ export default function DailyTaskClient() {
     } else if (isSales) {
       const inc = clean.find((r) => !r.client || !r.taskType || !r.minutes);
       if (inc) { setMsg('Client Name, Type of Task, and Duration are required.'); return; }
+      const col = clean.find((r) => isCollection(r.taskType) && (!r.orderNumber || !(Number(r.receivedToday) > 0) || !r.modeOfPay));
+      if (col) { setMsg('A Collection row needs the Order No., the amount received (₹) and the Mode of Pay.'); return; }
     } else if (isWalkin) {
       const inc = clean.find((r) => !r.client || !r.clientNumber || !r.oldNewClient);
       if (inc) { setMsg('Client Name, Phone No. and Old/New Client are required.'); return; }
@@ -866,6 +876,19 @@ export default function DailyTaskClient() {
                               <option key={t} value={t}>{t}</option>
                             ))}
                           </select>
+                          {isSales && isCollection(r.taskType) && (
+                            <div className="mt-1 space-y-1 min-w-[170px]">
+                              <OrderNumberInput value={r.orderNumber || ''}
+                                onChange={(e) => setRow(i, 'orderNumber', e.target.value)} />
+                              <input type="number" min="0" className="input" placeholder="Amount received ₹"
+                                value={r.receivedToday || ''} onChange={(e) => setRow(i, 'receivedToday', e.target.value)} />
+                              <select className="input" value={r.modeOfPay || ''}
+                                onChange={(e) => setRow(i, 'modeOfPay', e.target.value)}>
+                                <option value="">Mode of pay…</option>
+                                {PAY_MODES.map((m) => <option key={m} value={m}>{m}</option>)}
+                              </select>
+                            </div>
+                          )}
                         </td>
                       )}
 
