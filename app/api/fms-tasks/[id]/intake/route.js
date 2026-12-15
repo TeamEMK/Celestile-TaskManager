@@ -18,19 +18,26 @@ async function completeFirstStepFromIntake({ sheet, fields, values, result, user
   const first = (await getFullSteps(sheet.id)).sort((a, b) => Number(a.step_order) - Number(b.step_order))[0];
   const need = (first?.extraRows || []).filter((r) => String(r.required) !== '0');
   if (!first || !need.length) return null;
-  const fieldAt = (col) => fields.find((x) => String(x.col_letter).toUpperCase() === String(col).toUpperCase());
-  const valueOfCol = (col) => { const f = fieldAt(col); return f ? String(values[f.id] ?? '').trim() : ''; };
-  // What the form wrote there: typed, or — a "logged-in user's name" field
-  // shown by its condition (Enquiry: Walk-in / Google / Referral go to
-  // whoever fills the form, 08-12-2026) — the user's own name.
+  const fieldsAt = (col) => fields.filter((x) => String(x.col_letter).toUpperCase() === String(col).toUpperCase());
+  const valueOfCol = (col) => {
+    for (const f of fieldsAt(col)) { const v = String(values[f.id] ?? '').trim(); if (v) return v; }
+    return '';
+  };
+  const shown = (f) => {
+    const dep = String(f.depends_on || '').trim();
+    return !dep || matchesCondition(valueOfCol(dep), f.depends_value);
+  };
+  // What the form wrote there — from the field shown by its condition when
+  // several write one column (Enquiry V, 15-12-2026: a Walk-in picks its
+  // sales person; Google / Referral go to whoever fills the form): typed, or
+  // for a "logged-in user's name" field, the user's own name.
   const typed = (col) => {
-    const f = fieldAt(col);
-    if (!f) return '';
-    if (f.auto_fill === 'user_name') {
-      const dep = String(f.depends_on || '').trim();
-      return !dep || matchesCondition(valueOfCol(dep), f.depends_value) ? String(user?.name || '').trim() : '';
+    for (const f of fieldsAt(col)) {
+      if (!shown(f)) continue;
+      const v = f.auto_fill === 'user_name' ? String(user?.name || '').trim() : String(values[f.id] ?? '').trim();
+      if (v) return v;
     }
-    return valueOfCol(col);
+    return '';
   };
   if (!need.every((r) => typed(r.col_letter))) return null;
   await writeStepDone({
