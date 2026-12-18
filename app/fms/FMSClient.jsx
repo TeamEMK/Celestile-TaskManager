@@ -1308,6 +1308,8 @@ function IntakeFormModal({ fmsId, fields, formName, onClose, onSaved }) {
       put(rowFields.sft, a.sft, next);
       put(rowFields.stoneType, a.stoneType, next);
       put(rowFields.thickness, a.thickness, next);
+      // HOD goes with the area on the Factory O2D form (who makes it).
+      put(fields.find((f) => !f.auto_fill && /^\s*hod\s*$/i.test(f.field_label || '')), a.hod, next);
       return next;
     });
   }
