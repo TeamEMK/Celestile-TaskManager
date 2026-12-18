@@ -113,6 +113,30 @@ export async function GET(req, { params }) {
       const v = pickFor(f);
       if (c && c !== col && v) values[c] = v;
     }
+    // Any other flow (Factory O2D's Order Capture, 18-12-2026 "koi data nahi
+    // aa raha"): this order's earlier entry in this same form gives the
+    // order-level boxes — received date, program file, executive — never the
+    // per-area ones (area, technology, HOD, SFT, stone, thickness, pieces),
+    // which the area picks above fill.
+    if (!isPhone && orderNo) {
+      try {
+        const t = effectiveIntakeSheet(sheet);
+        const rows = await fetchRange(t.sheet_id, `${t.sheet_name}!A:BZ`);
+        const hr = parseInt(t.header_row) || 1;
+        const ci = colIdx(col);
+        let hit = -1;
+        rows.forEach((r, i) => { if (i >= hr && normalizeOrderNumber(r[ci]) === orderNo) hit = i; });
+        if (hit >= 0) {
+          const PER_AREA = /\barea\b|technolog|\bhod\b|\bs(q\.?)?\s*ft\b|sqft|\brft\b|stone|material|thickness|pieces|time\s*stamp|tentative|actual|status|priority|order\s*value|location/i;
+          for (const f of fields) {
+            const c = String(f.col_letter || '').toUpperCase();
+            if (!c || c === col || values[c] || f.auto_fill || f.field_type === 'upload' || PER_AREA.test(f.field_label || '')) continue;
+            const v = String(rows[hit][colIdx(c)] ?? '').trim();
+            if (v) values[c] = v;
+          }
+        }
+      } catch { /* the earlier entry is a nicety */ }
+    }
     if (!Object.keys(values).length) return NextResponse.json({ row: null, areas, client });
     return NextResponse.json({ row: null, from: found.sources.join(', '), values, areas, client });
   } catch (err) {
