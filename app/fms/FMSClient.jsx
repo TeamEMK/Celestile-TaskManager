@@ -1220,6 +1220,9 @@ function IntakeFormModal({ fmsId, fields, formName, onClose, onSaved }) {
   // fills the boxes still empty from that entry, all but the area, its
   // value, the timestamp and files. The server answers only for CRM flows.
   const [prefillInfo, setPrefillInfo] = useState('');
+  // The typed order's areas already on record (Factory O2D / CRM forms) —
+  // picking one fills Area / Technology / SFT / Stone Type / Thickness.
+  const [orderAreaList, setOrderAreaList] = useState([]);
   const prefillFrom = useMemo(() => {
     const free = (f) => !f.auto_fill && f.field_type !== 'upload';
     return [
@@ -1233,12 +1236,19 @@ function IntakeFormModal({ fmsId, fields, formName, onClose, onSaved }) {
       const v = String(values[f.id] ?? '').trim();
       return isOrderField(f) ? isValidOrderNumber(v) : v.replace(/\D/g, '').length >= 10;
     });
-    if (!src) return;
+    if (!src) { setOrderAreaList([]); return; }
     let dead = false;
     const t = setTimeout(async () => {
       const q = new URLSearchParams({ col: src.col_letter, value: String(values[src.id]).trim() });
       const d = await fetch(`/api/fms-tasks/${fmsId}/intake/prefill?${q}`).then((r) => r.json()).catch(() => ({}));
-      if (dead || !d?.values || !Object.keys(d.values).length) return;
+      if (dead) return;
+      setOrderAreaList(Array.isArray(d?.areas) ? d.areas : []);
+      if (!d?.values || !Object.keys(d.values).length) {
+        setPrefillInfo(d?.client?.name
+          ? `Order of ${d.client.name}${d.client.executive ? ` (${d.client.executive})` : ''} — from ${d.client.from}.`
+          : '');
+        return;
+      }
       const skip = (f) => f.auto_fill || f.field_type === 'upload' || prefillFrom.includes(f)
         || /area\s*name|order\s*value|time\s*stamp/i.test(f.field_label || '');
       setValues((s) => {
@@ -1284,6 +1294,23 @@ function IntakeFormModal({ fmsId, fields, formName, onClose, onSaved }) {
     };
   }, [fields]);
   const canImport = !!(rowFields.area && rowFields.technology && rowFields.sft);
+  function pickOrderArea(a) {
+    const squash = (x) => String(x ?? '').replace(/\s+/g, '').toLowerCase();
+    const put = (f, v, next) => {
+      if (!f || !String(v ?? '').trim()) return;
+      const opts = f.field_type === 'dropdown' ? String(f.dropdown_options || '').split(',').map((o) => o.trim()).filter(Boolean) : [];
+      next[f.id] = opts.length ? (opts.find((o) => squash(o) === squash(v)) || next[f.id] || '') : String(v).trim();
+    };
+    setValues((s) => {
+      const next = { ...s };
+      put(rowFields.area, a.area, next);
+      put(rowFields.technology, a.technology, next);
+      put(rowFields.sft, a.sft, next);
+      put(rowFields.stoneType, a.stoneType, next);
+      put(rowFields.thickness, a.thickness, next);
+      return next;
+    });
+  }
   const [dr, setDr] = useState(null); // { entries, pieces, fileName } once a file is read
   const [drBusy, setDrBusy] = useState('');
   const drIds = new Set(Object.values(rowFields).filter(Boolean).map((f) => f.id));
@@ -1434,6 +1461,22 @@ function IntakeFormModal({ fmsId, fields, formName, onClose, onSaved }) {
           {err && <div className="rounded-lg bg-red-50 border border-red-100 text-red-600 text-[12.5px] px-3 py-2">{err}</div>}
           {savedInfo && <div className="rounded-lg bg-emerald-50 border border-emerald-100 text-emerald-700 text-[12.5px] px-3 py-2"><Icon name="check" className="w-3.5 h-3.5" /> {savedInfo}</div>}
           {prefillInfo && !savedInfo && <div className="rounded-lg bg-sky-50 border border-sky-100 text-sky-800 text-[12.5px] px-3 py-2">{prefillInfo}</div>}
+          {orderAreaList.length > 0 && !savedInfo && !dr && rowFields.area && (
+            <div className="rounded-lg bg-sky-50/60 border border-sky-100 px-3 py-2.5">
+              <div className="text-[12px] text-sky-900 mb-2">This order's areas on record — pick one to fill Area{rowFields.technology ? ', Technology' : ''}{rowFields.sft ? ', SFT' : ''}{rowFields.stoneType ? ', Stone Type' : ''}{rowFields.thickness ? ', Thickness' : ''}:</div>
+              <div className="flex flex-wrap gap-2">
+                {orderAreaList.map((a, i) => (
+                  <button key={i} type="button" onClick={() => pickOrderArea(a)}
+                    title={`${a.source}${a.entered ? ' — already entered in this form' : ''}`}
+                    className={`text-left rounded-lg border px-2.5 py-1.5 text-[12px] bg-white hover:border-primary-400 hover:bg-primary-50 ${a.entered ? 'border-slate-200 opacity-60' : 'border-sky-200'}`}>
+                    <div className="font-semibold text-slate-800">{a.area}{a.entered ? ' ✓' : ''}</div>
+                    <div className="text-[11px] text-slate-500">{[a.technology, a.sft && `${a.sft} sft`, a.stoneType, a.thickness].filter(Boolean).join(' · ')}</div>
+                  </button>
+                ))}
+              </div>
+              {orderAreaList.some((a) => a.entered) && <div className="text-[11px] text-slate-500 mt-1.5">✓ = already entered in this form for this order.</div>}
+            </div>
+          )}
           {autoFields.length > 0 && (
             <div className="text-[11.5px] text-slate-500 bg-slate-50 border border-slate-100 rounded-lg px-3 py-2">
               <Icon name="clock" className="w-3.5 h-3.5" /> Auto-filled on submit: {autoFields.map((f) => f.field_label || f.col_letter).join(', ')}

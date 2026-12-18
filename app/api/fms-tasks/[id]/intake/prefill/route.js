@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { requireAccess } from '@/lib/api';
 import { getFmsSheet, getIntakeFields, effectiveIntakeSheet, fetchRange } from '@/lib/fmsSheet';
 import { normalizeOrderNumber } from '@/lib/orderNumber';
-import { lookupClient } from '@/lib/clientLookup';
+import { lookupClient, orderAreas } from '@/lib/clientLookup';
 import { masterFieldForLabel } from '@/lib/orderMaster';
 
 /**
@@ -64,7 +64,36 @@ export async function GET(req, { params }) {
     // it (lib/clientLookup.js, 14-12-2026 "phone / order no. daalte hi baaki
     // sab aa jaaye") — name, phone, order no., architect, location.
     const found = await lookupClient(isPhone ? { phone: typed } : { order: typed });
-    if (!found.found) return NextResponse.json({ row: null });
+    // A form with an Area box (Design O2D's Drawing Request): the order's
+    // areas on record, to pick one from — marked when this form already has
+    // an entry for it. Plus who the order is for, shown even when the form
+    // has no box for it.
+    const orderNo = isPhone ? normalizeOrderNumber(found.orderNumber || '') : key;
+    const hasArea = fields.some((f) => /\barea\b/i.test(f.field_label || '') && f.field_type !== 'upload');
+    let areas = [];
+    if (hasArea && orderNo) {
+      areas = await orderAreas(orderNo).catch(() => []);
+      if (areas.length) {
+        try {
+          const t = effectiveIntakeSheet(sheet);
+          const rows = await fetchRange(t.sheet_id, `${t.sheet_name}!A:BZ`);
+          const hr = parseInt(t.header_row) || 1;
+          const hdr = (rows[hr - 1] || []).map((h) => String(h || ''));
+          const oi = hdr.findIndex((h) => /order\s*(no|number)/i.test(h));
+          const ai = hdr.findIndex((h) => /\barea\b/i.test(h) && !/order/i.test(h));
+          const ti = hdr.findIndex((h) => /technolog/i.test(h));
+          const n = (x) => String(x ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+          if (oi >= 0 && ai >= 0) {
+            const done = new Set(rows.slice(hr).filter((r) => normalizeOrderNumber(r[oi]) === orderNo)
+              .map((r) => `${n(r[ai])}|${ti >= 0 ? n(r[ti]) : ''}`));
+            areas = areas.map((a) => ({ ...a, entered: done.has(`${n(a.area)}|${ti >= 0 ? n(a.technology) : ''}`) }));
+          }
+        } catch { /* not marked — still offered */ }
+      }
+    }
+    const client = found.found ? { name: found.client || '', executive: found.executive || '', from: found.sources.join(', ') } : null;
+    if (!found.found && !areas.length) return NextResponse.json({ row: null });
+    if (!found.found) return NextResponse.json({ row: null, areas });
     const BY_FIELD = {
       order_number: found.orderNumber, client_name: found.client, phone: found.phone, alt_phone: found.altPhone,
       email: found.email, architect_name: found.arcName, architect_phone: found.arcPhone,
@@ -84,8 +113,8 @@ export async function GET(req, { params }) {
       const v = pickFor(f);
       if (c && c !== col && v) values[c] = v;
     }
-    if (!Object.keys(values).length) return NextResponse.json({ row: null });
-    return NextResponse.json({ row: null, from: found.sources.join(', '), values });
+    if (!Object.keys(values).length) return NextResponse.json({ row: null, areas, client });
+    return NextResponse.json({ row: null, from: found.sources.join(', '), values, areas, client });
   } catch (err) {
     // A failed lookup just means nothing is filled in for them.
     console.error('[intake prefill]', err.message);
