@@ -19,6 +19,7 @@ const JOBS = [
   ['Enquiry: Share Quotation takes an upload', () => import('@/lib/enquiryStepsMigrate').then((m) => m.migrateEnquiryQuotationUpload())],
   ['Enquiry: Follow Up for Meeting asks Meeting Scheduled / Need more follow up', () => import('@/lib/enquiryStepsMigrate').then((m) => m.migrateEnquiryMeetingStatus())],
   ['Enquiry: meeting status reads Done / Reschedule', () => import('@/lib/enquiryStepsMigrate').then((m) => m.migrateEnquiryMeetingStatusWords())],
+  ['Enquiry: Follow up for advance asks the Order No. (→ Order Master)', () => import('@/lib/enquiryStepsMigrate').then((m) => m.migrateEnquiryAdvanceOrderNo())],
   ['CRM Hyd FMS NEW: set up', () => import('@/lib/crmHydNewFmsSetup').then((m) => m.setupCrmHydNewFms())],
   ['CRM Hyd FMS: connected to the new sheet', () => import('@/lib/crmHydNewFmsSetup').then((m) => m.connectCrmHydFms())],
   ['Factory O2D: Accounts Approval before Dispatch', () => import('@/lib/o2dAccountsApprovalMigrate').then((m) => m.migrateO2dAccountsApproval())],
